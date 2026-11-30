@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use horarios_unisabana::fonts;
 use horarios_unisabana::ui::HorariosApp;
 
 fn main() -> eframe::Result<()> {
@@ -14,6 +15,9 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Planificador de Horarios - Universidad de La Sabana",
         native_options,
-        Box::new(|cc| Ok(Box::new(HorariosApp::new(cc)))),
+        Box::new(|cc| {
+            fonts::configurar_fuentes(&cc.egui_ctx);
+            Ok(Box::new(HorariosApp::new(cc)))
+        }),
     )
 }
