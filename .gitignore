@@ -1,0 +1,29 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Persistencia local de usuario y datos en tiempo de ejecución (ignora JSONs locales generados, conserva los de samples si los hubiera)
+horarios_unisabana_data.json
+*.json
+!samples/**/*.json
+
+# Archivos de entorno y configuración local
+.env
+.env.*
+
+# IDEs y editores
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Sistema operativo Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Logs y volcados de depuración
+*.log
+*.pdb
