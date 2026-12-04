@@ -94,7 +94,8 @@ mod tests {
         let test_file = tmp_dir.join("test_unisabana_storage.json");
 
         let mut data = AppStateData::default();
-        data.materias.push(Materia::new("PROG1", "Programación I", 3, vec![]));
+        data.materias
+            .push(Materia::new("PROG1", "Programación I", 3.0, vec![]));
 
         guardar_datos(&test_file, &data).expect("Debe guardar exitosamente");
         let cargado = cargar_datos(&test_file).expect("Debe cargar exitosamente");

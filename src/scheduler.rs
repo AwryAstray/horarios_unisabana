@@ -1,6 +1,4 @@
-use crate::models::{
-    BloqueHorario, Comision, DiaSemana, Materia, PreferenciasHorario,
-};
+use crate::models::{BloqueHorario, Comision, DiaSemana, Materia, PreferenciasHorario};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Representa una combinación válida de comisiones (un horario completo).
@@ -17,7 +15,9 @@ pub struct HorarioPropuesto {
 }
 
 /// Extrae todos los bloques agrupados por día de una lista de comisiones.
-pub fn agrupar_bloques_por_dia(comisiones: &[&Comision]) -> BTreeMap<DiaSemana, Vec<BloqueHorario>> {
+pub fn agrupar_bloques_por_dia(
+    comisiones: &[&Comision],
+) -> BTreeMap<DiaSemana, Vec<BloqueHorario>> {
     let mut mapa: BTreeMap<DiaSemana, Vec<BloqueHorario>> = BTreeMap::new();
     for comision in comisiones {
         for bloque in &comision.bloques {
@@ -203,7 +203,13 @@ pub fn generar_horarios(
 
             if !choca {
                 seleccion_actual.push(c_idx);
-                backtrack(materias, idx_materia + 1, seleccion_actual, preferencias, resultados);
+                backtrack(
+                    materias,
+                    idx_materia + 1,
+                    seleccion_actual,
+                    preferencias,
+                    resultados,
+                );
                 seleccion_actual.pop();
             }
         }
@@ -212,7 +218,11 @@ pub fn generar_horarios(
     backtrack(materias, 0, &mut actual, preferencias, &mut resultados);
 
     // Ordenar de mejor puntaje a peor
-    resultados.sort_by(|a, b| b.puntaje.partial_cmp(&a.puntaje).unwrap_or(std::cmp::Ordering::Equal));
+    resultados.sort_by(|a, b| {
+        b.puntaje
+            .partial_cmp(&a.puntaje)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     if resultados.len() > max_resultados {
         resultados.truncate(max_resultados);
     }
@@ -285,7 +295,7 @@ mod tests {
             Some("Prof. Dos".to_string()),
             vec![crear_bloque(DiaSemana::Lunes, 9, 0, 11, 0)],
         );
-        let m1 = Materia::new("MAT1", "Cálculo I", 3, vec![c1_m1, c2_m1]);
+        let m1 = Materia::new("MAT1", "Cálculo I", 3.0, vec![c1_m1, c2_m1]);
 
         let c1_m2 = Comision::new(
             "NRC3",
@@ -297,7 +307,7 @@ mod tests {
             Some("Prof. Cuatro".to_string()),
             vec![crear_bloque(DiaSemana::Martes, 7, 0, 9, 0)], // No choca
         );
-        let m2 = Materia::new("MAT2", "Álgebra Lineal", 3, vec![c1_m2, c2_m2]);
+        let m2 = Materia::new("MAT2", "Álgebra Lineal", 3.0, vec![c1_m2, c2_m2]);
 
         let prefs = PreferenciasHorario::default();
         let horarios = generar_horarios(&[m1, m2], &prefs, 10);

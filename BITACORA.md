@@ -11,8 +11,8 @@ Este documento es el registro vivo del proyecto. Debe mantenerse actualizado cad
 | **lib.rs** | `src/lib.rs` | ✅ Estable | Raíz de la biblioteca del proyecto; expone los módulos internos. |
 | **main.rs** | `src/main.rs` | ✅ Estable | Punto de entrada del ejecutable nativo; inicializa la ventana con `eframe::run_native` y configura fuentes. |
 | **fonts.rs** | `src/fonts.rs` | ✅ Estable | Carga offline de tipografías Inter estáticas (`Inter_18pt-Regular.ttf` e `Inter_18pt-Bold.ttf`) mediante `include_bytes!`. |
-| **models.rs** | `src/models.rs` | ✅ Estable | Modelos de dominio (`DiaSemana`, `BloqueHorario`, `Comision`, `Materia`, etc.) adaptados a SIGA con soporte de créditos en `f32`, detalles de sección (grupo, modalidad) y fechas en bloques. |
-| **parser.rs** | `src/parser.rs` | ✅ Estable | Parser robusto para SIGA Académico (PeopleSoft), reconstrucción de nombres de docentes multilínea, parsing de horas AM/PM/M, acumulación sin sobrescribir y pruebas unitarias. |
+| **models.rs** | `src/models.rs` | ✅ Estable | Modelos de dominio (`DiaSemana`, `BloqueHorario`, `Comision`, `Materia`, etc.) adaptados a SIGA con soporte de créditos en `f32`, detalles de sección (grupo, modalidad), fechas en bloques y abreviaturas `Miérc`/`V`. |
+| **parser.rs** | `src/parser.rs` | ✅ Estable | Parser para SIGA Académico (PeopleSoft): reconstrucción multilínea de aulas, docentes y rangos de fechas, conservación de múltiples bloques por `Comision`, `parsear_hora_siga`, `acumular_materias` sin duplicar NRCs y pruebas unitarias con muestras reales. |
 | **scheduler.rs** | `src/scheduler.rs` | ✅ Estable | Algoritmo de backtracking para combinaciones sin choque, métricas de huecos y puntuación. |
 | **storage.rs** | `src/storage.rs` | ✅ Estable | Persistencia local en archivo JSON (`serde_json`) para modo 100% offline. |
 | **ui.rs** | `src/ui.rs` | ✅ Estable | Interfaz gráfica inmediata con `egui`: tipografía Inter nativa, botón de selección PDF con `rfd`, panel de materias y vista semanal de calendario mostrando salones y rangos de fechas. |
@@ -33,12 +33,12 @@ Para preservar la coherencia en todo el código fuente, referenciar siempre esto
 - **`DiaSemana`** (Enum):
   - Variantes: `Lunes`, `Martes`, `Miercoles`, `Jueves`, `Viernes`, `Sabado`.
   - Constante: `DiaSemana::ALL -> [DiaSemana; 6]`.
-  - Métodos: `nombre(&self) -> &'static str`, `abreviatura(&self) -> &'static str`, `indice(&self) -> usize`, `desde_str(s: &str) -> Option<Self>`.
+  - Métodos: `nombre(&self) -> &'static str`, `abreviatura(&self) -> &'static str`, `indice(&self) -> usize`, `desde_str(s: &str) -> Option<Self>` (reconoce abreviaturas SIGA como `Lun`, `Mart`, `Miérc`, `Jue`, `V`, `Sáb`).
 - **`BloqueHorario`** (Struct):
   - Campos: `pub dia: DiaSemana`, `pub hora_inicio: NaiveTime`, `pub hora_fin: NaiveTime`, `pub aula: Option<String>`, `pub fechas: Option<String>`.
   - Métodos: `new(dia, hora_inicio, hora_fin, aula)`, `with_fechas(dia, hora_inicio, hora_fin, aula, fechas)`, `choca_con(&self, other: &BloqueHorario) -> bool`, `duracion_minutos(&self) -> u32`.
 - **`Comision`** (Struct):
-  - Campos: `pub nrc: String`, `pub grupo: Option<String>`, `pub modalidad: Option<String>`, `pub profesor: Option<String>`, `pub bloques: Vec<BloqueHorario>``.
+  - Campos: `pub nrc: String`, `pub grupo: Option<String>`, `pub modalidad: Option<String>`, `pub profesor: Option<String>`, `pub bloques: Vec<BloqueHorario>`.
   - Métodos: `new(nrc, profesor, bloques)`, `with_details(nrc, grupo, modalidad, profesor, bloques)`, `choca_con(&self, other: &Comision) -> bool`, `dias(&self) -> BTreeSet<DiaSemana>`.
 - **`Materia`** (Struct):
   - Campos: `pub codigo: String`, `pub nombre: String`, `pub creditos: f32`, `pub comisiones: Vec<Comision>`.
@@ -57,7 +57,7 @@ Para preservar la coherencia en todo el código fuente, referenciar siempre esto
 - **`parsear_hora_siga(s: &str) -> Option<NaiveTime>`**:
   - Convierte horas de PeopleSoft SIGA (`4:00p.m.`, `10:30a.m.`, `12:00m.`, etc.) a `chrono::NaiveTime`.
 - **`parsear_horarios_unisabana(texto: &str) -> Result<Vec<Materia>, ParserError>`**:
-  - Extrae materias con código y nombre, unidades/créditos (`f32`), secciones con grupo y NRC, y bloques con aula, rango de fechas y nombre de profesor reconstruido en multilínea.
+  - Extrae materias con código y nombre, unidades/créditos (`f32`), secciones con grupo/NRC/modalidad sin duplicar filas de resumen, y conserva todos los bloques horarios de cada `Comision` con aula, profesor y rango de fechas reconstruidos desde múltiples líneas.
 - **`acumular_materias(catalogo: &mut Vec<Materia>, nuevas: Vec<Materia>)`**:
   - Acumula materias y comisiones sin duplicar entradas existentes ni sobrescribir las cargadas previamente.
 
@@ -92,6 +92,20 @@ Para preservar la coherencia en todo el código fuente, referenciar siempre esto
 ---
 
 ## 3. Historial de Cambios
+
+### [2026-12-04] - Fase 4: Corrección de compilación y parser SIGA real multilínea/multibloque
+- **Motivo:** Resolver los errores de compilación en `src/ui.rs` (`acumular_materias` y `BloqueHorario.fechas`), alinear los modelos de dominio con lo documentado en `BITACORA.md` y adaptar el parser a los PDFs reales exportados desde SIGA La Sabana.
+- **Cambios realizados:**
+  1. **Modelos (`src/models.rs`) y compatibilidad (`src/scheduler.rs`, `src/storage.rs`):**
+     - Restaurados `BloqueHorario.fechas: Option<String>` con constructor `BloqueHorario::with_fechas`, `Comision.grupo` y `Comision.modalidad` con `Comision::with_details`, y `Materia.creditos: f32` con anotaciones `#[serde(default)]` para compatibilidad JSON.
+     - Actualizado `DiaSemana::desde_str` para limpiar puntos finales opcionales y reconocer `Miérc` y `V` junto a las demás abreviaturas de SIGA.
+  2. **Parser SIGA (`src/parser.rs`):**
+     - Implementada `parsear_hora_siga` y `acumular_materias` sin duplicar NRCs.
+     - Implementado `parsear_horarios_unisabana` con reconstrucción de aulas divididas en varias líneas (`LABORATORIO DE SIMULACION`, `LAB. DE PROCESOS`, `Metalab ADP 102`, `AULA BIENESTAR 204`, `AULA ATELIER 201`, `AULA ADPORTAS105`, `Por Determinar`), nombres de docentes en múltiples líneas, fechas partidas (`25/01/2027 -` / `02/06/2027`), filtrado de pies/encabezados de página y fusión de encabezados repetidos de sección.
+     - Conservación de todos los bloques horarios de una misma `Comision` cuando dicta en varios días (`Miérc` y `V`, `Lun` y `Miérc`, `Miérc` y `Mart`, etc.).
+  3. **Pruebas y Verificación:**
+     - Agregadas pruebas unitarias con fragmentos reales de `Analitica.pdf`, `Software.pdf`, `IoT.pdf`, `Core 4.pdf` y `videojuegos.pdf`, además de verificación contra los 6 PDFs de `samples/`.
+     - `cargo check --all-targets` y `cargo test` ejecutados exitosamente con 14 pruebas pasando, 0 errores y 0 warnings.
 
 ### [2026-11-30] - Fase 3: Integración de tipografía Inter estática nativa y offline
 - **Motivo:** Mejorar la presentación visual de la interfaz de usuario con tipografía limpia y profesional, 100% offline y sin fuentes variables que pudieran causar incompatibilidades con el renderizador de egui.

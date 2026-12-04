@@ -58,19 +58,24 @@ impl DiaSemana {
     }
 
     /// Intenta parsear un texto en español o abreviado al día correspondiente.
+    /// Reconoce formatos de SIGA La Sabana como `Lun`, `Mart`, `Miérc`, `Jue`, `V`, `Sáb`.
     pub fn desde_str(s: &str) -> Option<Self> {
-        let clean = s.trim().to_uppercase();
+        let clean = s.trim().trim_end_matches('.').to_uppercase();
         if clean.starts_with("LU") || clean == "L" {
             Some(DiaSemana::Lunes)
         } else if clean.starts_with("MAR") || clean == "MA" || clean == "M" {
             Some(DiaSemana::Martes)
-        } else if clean.starts_with("MI") || clean.starts_with("MIE") || clean == "X" {
+        } else if clean.starts_with("MIÉ")
+            || clean.starts_with("MIE")
+            || clean.starts_with("MI")
+            || clean == "X"
+        {
             Some(DiaSemana::Miercoles)
         } else if clean.starts_with("JU") || clean == "J" {
             Some(DiaSemana::Jueves)
         } else if clean.starts_with("VI") || clean == "V" {
             Some(DiaSemana::Viernes)
-        } else if clean.starts_with("SA") || clean.starts_with("SÁ") || clean == "S" {
+        } else if clean.starts_with("SÁ") || clean.starts_with("SA") || clean == "S" {
             Some(DiaSemana::Sabado)
         } else {
             None
@@ -91,6 +96,8 @@ pub struct BloqueHorario {
     pub hora_inicio: NaiveTime,
     pub hora_fin: NaiveTime,
     pub aula: Option<String>,
+    #[serde(default)]
+    pub fechas: Option<String>,
 }
 
 impl BloqueHorario {
@@ -105,6 +112,23 @@ impl BloqueHorario {
             hora_inicio,
             hora_fin,
             aula,
+            fechas: None,
+        }
+    }
+
+    pub fn with_fechas(
+        dia: DiaSemana,
+        hora_inicio: NaiveTime,
+        hora_fin: NaiveTime,
+        aula: Option<String>,
+        fechas: Option<String>,
+    ) -> Self {
+        Self {
+            dia,
+            hora_inicio,
+            hora_fin,
+            aula,
+            fechas,
         }
     }
 
@@ -124,18 +148,49 @@ impl BloqueHorario {
     }
 }
 
-/// Representa una comisión, NRC o grupo específico ofertado para una materia.
+/// Representa una comisión, sección o NRC específico ofertado para una materia en SIGA.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comision {
+    /// Número o código NRC (ej. "5813")
     pub nrc: String,
+    /// Identificador del grupo o sección (ej. "1-LEC")
+    #[serde(default)]
+    pub grupo: Option<String>,
+    /// Modalidad de entrega (ej. "PRESENCIAL", "VIRTUAL")
+    #[serde(default)]
+    pub modalidad: Option<String>,
+    /// Nombre completo del docente
     pub profesor: Option<String>,
+    /// Lista de bloques horarios asignados a la sección
     pub bloques: Vec<BloqueHorario>,
 }
 
 impl Comision {
-    pub fn new(nrc: impl Into<String>, profesor: Option<String>, bloques: Vec<BloqueHorario>) -> Self {
+    pub fn new(
+        nrc: impl Into<String>,
+        profesor: Option<String>,
+        bloques: Vec<BloqueHorario>,
+    ) -> Self {
         Self {
             nrc: nrc.into(),
+            grupo: None,
+            modalidad: None,
+            profesor,
+            bloques,
+        }
+    }
+
+    pub fn with_details(
+        nrc: impl Into<String>,
+        grupo: Option<String>,
+        modalidad: Option<String>,
+        profesor: Option<String>,
+        bloques: Vec<BloqueHorario>,
+    ) -> Self {
+        Self {
+            nrc: nrc.into(),
+            grupo,
+            modalidad,
             profesor,
             bloques,
         }
@@ -159,12 +214,12 @@ impl Comision {
     }
 }
 
-/// Representa una materia o asignatura universitaria con sus comisiones disponibles.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Representa una materia o curso de la Universidad de La Sabana con sus comisiones disponibles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Materia {
     pub codigo: String,
     pub nombre: String,
-    pub creditos: u32,
+    pub creditos: f32,
     pub comisiones: Vec<Comision>,
 }
 
@@ -172,7 +227,7 @@ impl Materia {
     pub fn new(
         codigo: impl Into<String>,
         nombre: impl Into<String>,
-        creditos: u32,
+        creditos: f32,
         comisiones: Vec<Comision>,
     ) -> Self {
         Self {
