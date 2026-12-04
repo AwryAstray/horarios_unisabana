@@ -83,6 +83,15 @@ pub fn guardar_datos<P: AsRef<Path>>(ruta: P, data: &AppStateData) -> Result<(),
     Ok(())
 }
 
+/// Elimina el archivo JSON local de persistencia si existe.
+pub fn eliminar_datos<P: AsRef<Path>>(ruta: P) -> Result<(), StorageError> {
+    let path = ruta.as_ref();
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,6 +112,9 @@ mod tests {
         assert_eq!(cargado.materias.len(), 1);
         assert_eq!(cargado.materias[0].codigo, "PROG1");
 
-        let _ = std::fs::remove_file(test_file);
+        eliminar_datos(&test_file).expect("Debe eliminar archivo");
+        assert!(!test_file.exists());
+        let vacio = cargar_datos(&test_file).expect("Debe retornar default tras borrar");
+        assert!(vacio.materias.is_empty());
     }
 }

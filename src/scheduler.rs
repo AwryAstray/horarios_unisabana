@@ -1,4 +1,7 @@
-use crate::models::{BloqueHorario, Comision, DiaSemana, Materia, PreferenciasHorario};
+use crate::models::{
+    BloqueHorario, Comision, DiaSemana, FiltroVirtual, Materia, PreferenciasHorario,
+};
+use chrono::NaiveTime;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Representa una combinación válida de comisiones (un horario completo).
@@ -89,11 +92,102 @@ pub fn calcular_dias_libres(comisiones: &[&Comision]) -> Vec<DiaSemana> {
         .collect()
 }
 
+/// Verifica si una comisión cumple con las reglas de exclusión estricta y filtro de modalidad virtual.
+pub fn comision_permitida(
+    codigo_materia: &str,
+    comision: &Comision,
+    preferencias: &PreferenciasHorario,
+) -> bool {
+    if preferencias.materias_excluidas.contains(codigo_materia) {
+        return false;
+    }
+    if preferencias.nrcs_excluidos.contains(&comision.nrc) {
+        return false;
+    }
+    if let Some(ref prof) = comision.profesor {
+        if preferencias.es_profesor_excluido(prof) {
+            return false;
+        }
+    }
+    match preferencias.filtro_virtual {
+        FiltroVirtual::SoloVirtual => {
+            if !comision.es_virtual() {
+                return false;
+            }
+        }
+        FiltroVirtual::SoloPresencial => {
+            if comision.es_virtual() {
+                return false;
+            }
+        }
+        FiltroVirtual::SinPreferencia
+        | FiltroVirtual::PreferirVirtual
+        | FiltroVirtual::PreferirPresencial => {}
+    }
+    true
+}
+
+fn puntuar_comision_individual(
+    codigo_materia: &str,
+    comision: &Comision,
+    preferencias: &PreferenciasHorario,
+) -> f64 {
+    let mut s = 0.0;
+    if preferencias.nrcs_prioritarios.contains(&comision.nrc) {
+        s += 60.0;
+    }
+    if let Some(ref prof) = comision.profesor {
+        if preferencias.es_profesor_prioritario(prof) {
+            s += 40.0;
+        }
+        if let Some(cal) = preferencias.calificacion_profesor(prof) {
+            s += cal.puntuacion_base();
+        }
+        if preferencias.es_profesor_evitado_en_materia(codigo_materia, prof) {
+            s -= 80.0;
+        }
+    }
+    match preferencias.filtro_virtual {
+        FiltroVirtual::PreferirVirtual => {
+            if comision.es_virtual() {
+                s += 25.0;
+            } else {
+                s -= 10.0;
+            }
+        }
+        FiltroVirtual::PreferirPresencial => {
+            if !comision.es_virtual() {
+                s += 25.0;
+            } else {
+                s -= 10.0;
+            }
+        }
+        _ => {}
+    }
+    if preferencias.preferir_manana {
+        let mediodia = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+        let una_pm = NaiveTime::from_hms_opt(13, 0, 0).unwrap();
+        for b in &comision.bloques {
+            if b.hora_fin <= una_pm {
+                s += 15.0;
+            } else if b.hora_inicio < mediodia {
+                s += 4.0;
+            } else {
+                let min_tarde = (b.hora_inicio - una_pm).num_minutes().max(0) as f64;
+                s -= 12.0 + min_tarde * 0.05;
+            }
+        }
+    }
+    s
+}
+
 /// Evalúa y asigna una puntuación a un horario candidato con base en las preferencias del usuario.
 pub fn puntuar_horario(comisiones: &[&Comision], preferencias: &PreferenciasHorario) -> f64 {
     let mut puntaje = 100.0;
     let mapa = agrupar_bloques_por_dia(comisiones);
     let dias_libres = calcular_dias_libres(comisiones);
+    let mediodia = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+    let una_pm = NaiveTime::from_hms_opt(13, 0, 0).unwrap();
 
     // 1. Días libres deseados
     for deseado in &preferencias.dias_libres_deseados {
@@ -104,19 +198,29 @@ pub fn puntuar_horario(comisiones: &[&Comision], preferencias: &PreferenciasHora
         }
     }
 
-    // 2. Rango horario preferido (inicio y fin)
+    // 2. Rango horario preferido (inicio y fin) y preferencia por la mañana
     for bloques in mapa.values() {
         for b in bloques {
             if let Some(r_ini) = preferencias.rango_inicio {
                 if b.hora_inicio < r_ini {
                     let minutos_antes = (r_ini - b.hora_inicio).num_minutes() as f64;
-                    puntaje -= minutos_antes * 0.2; // Leve penalización por clase demasiado temprana
+                    puntaje -= minutos_antes * 0.2;
                 }
             }
             if let Some(r_fin) = preferencias.rango_fin {
                 if b.hora_fin > r_fin {
                     let minutos_despues = (b.hora_fin - r_fin).num_minutes() as f64;
-                    puntaje -= minutos_despues * 0.2; // Leve penalización por clase nocturna
+                    puntaje -= minutos_despues * 0.2;
+                }
+            }
+            if preferencias.preferir_manana {
+                if b.hora_fin <= una_pm {
+                    puntaje += 15.0;
+                } else if b.hora_inicio < mediodia {
+                    puntaje += 4.0;
+                } else {
+                    let min_tarde = (b.hora_inicio - una_pm).num_minutes().max(0) as f64;
+                    puntaje -= 12.0 + min_tarde * 0.05;
                 }
             }
         }
@@ -131,11 +235,72 @@ pub fn puntuar_horario(comisiones: &[&Comision], preferencias: &PreferenciasHora
         puntaje -= (exceso as f64) * 0.1;
     }
 
-    // 4. Profesores calificados
+    // 4. Profesores calificados/prioritarios, NRCs prioritarios y modalidad virtual
     for comision in comisiones {
+        if preferencias.nrcs_prioritarios.contains(&comision.nrc) {
+            puntaje += 60.0;
+        }
         if let Some(ref prof) = comision.profesor {
-            if let Some(calificacion) = preferencias.calificaciones_profesores.get(prof) {
+            if let Some(calificacion) = preferencias.calificacion_profesor(prof) {
                 puntaje += calificacion.puntuacion_base();
+            }
+            if preferencias.es_profesor_prioritario(prof) {
+                puntaje += 40.0;
+            }
+        }
+        match preferencias.filtro_virtual {
+            FiltroVirtual::PreferirVirtual => {
+                if comision.es_virtual() {
+                    puntaje += 25.0;
+                } else {
+                    puntaje -= 10.0;
+                }
+            }
+            FiltroVirtual::PreferirPresencial => {
+                if !comision.es_virtual() {
+                    puntaje += 25.0;
+                } else {
+                    puntaje -= 10.0;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    puntaje
+}
+
+/// Evalúa un conjunto de pares `(codigo_materia, comision)` incluyendo reglas por materia
+/// (prioridad de materia y profesores evitados por materia).
+pub fn puntuar_asignaciones(
+    asignaciones: &[(&str, &Comision)],
+    preferencias: &PreferenciasHorario,
+) -> f64 {
+    let comisiones: Vec<&Comision> = asignaciones.iter().map(|(_, c)| *c).collect();
+    let mut puntaje = puntuar_horario(&comisiones, preferencias);
+    let una_pm = NaiveTime::from_hms_opt(13, 0, 0).unwrap();
+
+    for (codigo, comision) in asignaciones {
+        if let Some(ref prof) = comision.profesor {
+            if preferencias.es_profesor_evitado_en_materia(codigo, prof) {
+                puntaje -= 80.0;
+            }
+        }
+        if preferencias.materias_prioritarias.contains(*codigo) {
+            puntaje += 15.0;
+            let tiene_nrc_o_prof_prio = preferencias.nrcs_prioritarios.contains(&comision.nrc)
+                || comision
+                    .profesor
+                    .as_deref()
+                    .is_some_and(|p| preferencias.es_profesor_prioritario(p));
+            if tiene_nrc_o_prof_prio {
+                puntaje += 10.0;
+            }
+            if preferencias.preferir_manana
+                && !comision.bloques.is_empty()
+                && comision.bloques.iter().all(|b| b.hora_fin <= una_pm)
+            {
+                puntaje += 10.0;
             }
         }
     }
@@ -143,40 +308,84 @@ pub fn puntuar_horario(comisiones: &[&Comision], preferencias: &PreferenciasHora
     puntaje
 }
 
-/// Genera todas las combinaciones válidas (sin choques) seleccionando una comisión por materia,
-/// y las devuelve ordenadas de mayor a menor puntuación.
+/// Genera las combinaciones válidas (sin choques) seleccionando exactamente una comisión
+/// por cada materia activa (no excluida), aplicando filtros estrictos y ordenando de mayor a menor puntaje.
 pub fn generar_horarios(
     materias: &[Materia],
     preferencias: &PreferenciasHorario,
     max_resultados: usize,
 ) -> Vec<HorarioPropuesto> {
-    if materias.is_empty() {
+    if materias.is_empty() || max_resultados == 0 {
         return Vec::new();
     }
 
-    let mut resultados = Vec::new();
-    let mut actual: Vec<usize> = Vec::new();
+    // Filtrar materias activas y sus comisiones permitidas según exclusiones y filtro virtual
+    let mut activas: Vec<(usize, &Materia, Vec<&Comision>)> = Vec::new();
+    for (orig_idx, m) in materias.iter().enumerate() {
+        if preferencias.materias_excluidas.contains(&m.codigo) {
+            continue;
+        }
+        let mut elegibles: Vec<&Comision> = m
+            .comisiones
+            .iter()
+            .filter(|c| comision_permitida(&m.codigo, c, preferencias))
+            .collect();
+        if elegibles.is_empty() {
+            return Vec::new();
+        }
+        // Ordenar comisiones elegibles por heurística individual descendente para explorar primero las mejores
+        elegibles.sort_by(|a, b| {
+            let sa = puntuar_comision_individual(&m.codigo, a, preferencias);
+            let sb = puntuar_comision_individual(&m.codigo, b, preferencias);
+            sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        activas.push((orig_idx, m, elegibles));
+    }
 
-    fn backtrack(
-        materias: &[Materia],
-        idx_materia: usize,
-        seleccion_actual: &mut Vec<usize>,
+    if activas.is_empty() {
+        return Vec::new();
+    }
+
+    // Ordenar búsqueda por menor cantidad de opciones primero (MRV) para podar rápido choques
+    let mut orden_busqueda: Vec<usize> = (0..activas.len()).collect();
+    orden_busqueda.sort_by_key(|&idx| activas[idx].2.len());
+
+    const MAX_HOJAS_EVALUADAS: usize = 100_000;
+    let mut resultados: Vec<HorarioPropuesto> = Vec::new();
+    let mut elegidas: Vec<Option<&Comision>> = vec![None; activas.len()];
+    let mut conteo_por_dia: [u32; 6] = [0; 6];
+    let mut hojas_evaluadas: usize = 0;
+
+    #[allow(clippy::too_many_arguments)]
+    fn backtrack<'a>(
+        activas: &[(usize, &'a Materia, Vec<&'a Comision>)],
+        orden_busqueda: &[usize],
+        paso: usize,
+        elegidas: &mut [Option<&'a Comision>],
+        conteo_por_dia: &mut [u32; 6],
         preferencias: &PreferenciasHorario,
         resultados: &mut Vec<HorarioPropuesto>,
+        hojas_evaluadas: &mut usize,
+        max_hojas: usize,
     ) {
-        if idx_materia == materias.len() {
-            // Se completó una combinación completa de materias
-            let mut comisiones = Vec::with_capacity(materias.len());
-            let mut asignaciones = Vec::with_capacity(materias.len());
+        if *hojas_evaluadas >= max_hojas {
+            return;
+        }
 
-            for (m_idx, &c_idx) in seleccion_actual.iter().enumerate() {
-                let m = &materias[m_idx];
-                let c = &m.comisiones[c_idx];
+        if paso == orden_busqueda.len() {
+            *hojas_evaluadas += 1;
+            let mut comisiones = Vec::with_capacity(activas.len());
+            let mut pares_score = Vec::with_capacity(activas.len());
+            let mut asignaciones = Vec::with_capacity(activas.len());
+
+            for (i, (_, m, _)) in activas.iter().enumerate() {
+                let c = elegidas[i].expect("Todas las materias activas deben tener comisión");
                 comisiones.push(c);
+                pares_score.push((m.codigo.as_str(), c));
                 asignaciones.push((m.nombre.clone(), m.codigo.clone(), c.clone()));
             }
 
-            let puntaje = puntuar_horario(&comisiones, preferencias);
+            let puntaje = puntuar_asignaciones(&pares_score, preferencias);
             let minutos_hueco_totales = calcular_huecos_semana(&comisiones);
             let dias_libres = calcular_dias_libres(&comisiones);
 
@@ -189,39 +398,86 @@ pub fn generar_horarios(
             return;
         }
 
-        let materia = &materias[idx_materia];
-        for (c_idx, comision) in materia.comisiones.iter().enumerate() {
-            // Verificar choque con las comisiones ya seleccionadas previamente
+        let idx_activa = orden_busqueda[paso];
+        let comisiones_cand = &activas[idx_activa].2;
+
+        for &comision in comisiones_cand {
+            if *hojas_evaluadas >= max_hojas {
+                break;
+            }
+
+            // Verificar límite de clases por día antes de comprobar choques
+            let mut delta_dia: [u32; 6] = [0; 6];
+            for b in &comision.bloques {
+                delta_dia[b.dia.indice()] += 1;
+            }
+            if let Some(max_dia) = preferencias.max_clases_por_dia {
+                let mut excede = false;
+                for d in 0..6 {
+                    if conteo_por_dia[d] + delta_dia[d] > max_dia {
+                        excede = true;
+                        break;
+                    }
+                }
+                if excede {
+                    continue;
+                }
+            }
+
+            // Verificar choques contra las comisiones ya asignadas
             let mut choca = false;
-            for (prev_m_idx, &prev_c_idx) in seleccion_actual.iter().enumerate() {
-                let prev_comision = &materias[prev_m_idx].comisiones[prev_c_idx];
-                if comision.choca_con(prev_comision) {
+            for prev_opt in elegidas.iter().flatten() {
+                if comision.choca_con(prev_opt) {
                     choca = true;
                     break;
                 }
             }
-
-            if !choca {
-                seleccion_actual.push(c_idx);
-                backtrack(
-                    materias,
-                    idx_materia + 1,
-                    seleccion_actual,
-                    preferencias,
-                    resultados,
-                );
-                seleccion_actual.pop();
+            if choca {
+                continue;
             }
+
+            elegidas[idx_activa] = Some(comision);
+            for d in 0..6 {
+                conteo_por_dia[d] += delta_dia[d];
+            }
+
+            backtrack(
+                activas,
+                orden_busqueda,
+                paso + 1,
+                elegidas,
+                conteo_por_dia,
+                preferencias,
+                resultados,
+                hojas_evaluadas,
+                max_hojas,
+            );
+
+            for d in 0..6 {
+                conteo_por_dia[d] -= delta_dia[d];
+            }
+            elegidas[idx_activa] = None;
         }
     }
 
-    backtrack(materias, 0, &mut actual, preferencias, &mut resultados);
+    backtrack(
+        &activas,
+        &orden_busqueda,
+        0,
+        &mut elegidas,
+        &mut conteo_por_dia,
+        preferencias,
+        &mut resultados,
+        &mut hojas_evaluadas,
+        MAX_HOJAS_EVALUADAS,
+    );
 
-    // Ordenar de mejor puntaje a peor
+    // Ordenar de mejor puntaje a peor (y desempatar por menos huecos)
     resultados.sort_by(|a, b| {
         b.puntaje
             .partial_cmp(&a.puntaje)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.minutos_hueco_totales.cmp(&b.minutos_hueco_totales))
     });
     if resultados.len() > max_resultados {
         resultados.truncate(max_resultados);
@@ -319,5 +575,161 @@ mod tests {
             let coms: Vec<&Comision> = h.asignaciones.iter().map(|(_, _, c)| c).collect();
             assert!(!hay_choques(&coms));
         }
+    }
+
+    #[test]
+    fn test_exclusiones_estrictas_materia_nrc_profesor() {
+        let m1 = Materia::new(
+            "MAT1",
+            "Materia Uno",
+            3.0,
+            vec![
+                Comision::new(
+                    "101",
+                    Some("PROF EXCLUIDO".to_string()),
+                    vec![crear_bloque(DiaSemana::Lunes, 7, 0, 9, 0)],
+                ),
+                Comision::new(
+                    "102",
+                    Some("PROF BUENO".to_string()),
+                    vec![crear_bloque(DiaSemana::Martes, 7, 0, 9, 0)],
+                ),
+                Comision::new(
+                    "103",
+                    Some("PROF OTRO".to_string()),
+                    vec![crear_bloque(DiaSemana::Jueves, 7, 0, 9, 0)],
+                ),
+            ],
+        );
+        let m2 = Materia::new(
+            "MAT2",
+            "Materia Excluida",
+            2.0,
+            vec![Comision::new(
+                "201",
+                Some("PROF X".to_string()),
+                vec![crear_bloque(DiaSemana::Viernes, 7, 0, 9, 0)],
+            )],
+        );
+
+        let mut prefs = PreferenciasHorario::default();
+        prefs.materias_excluidas.insert("MAT2".to_string());
+        prefs.nrcs_excluidos.insert("103".to_string());
+        prefs
+            .profesores_excluidos
+            .insert("prof excluido".to_string());
+
+        let horarios = generar_horarios(&[m1, m2], &prefs, 10);
+        assert_eq!(horarios.len(), 1);
+        assert_eq!(horarios[0].asignaciones.len(), 1);
+        assert_eq!(horarios[0].asignaciones[0].2.nrc, "102");
+    }
+
+    #[test]
+    fn test_filtros_manana_virtual_max_dia_y_prioridad() {
+        let m1 = Materia::new(
+            "CORE",
+            "Core IV",
+            2.0,
+            vec![
+                Comision::with_details(
+                    "5001",
+                    Some("1-LEC".to_string()),
+                    Some("PRESENCIAL".to_string()),
+                    Some("PROF TARDE".to_string()),
+                    vec![crear_bloque(DiaSemana::Martes, 15, 0, 17, 0)],
+                ),
+                Comision::with_details(
+                    "5002",
+                    Some("42-LEC".to_string()),
+                    Some("VIRTUAL".to_string()),
+                    Some("PROF VIRTUAL".to_string()),
+                    vec![BloqueHorario::new(
+                        DiaSemana::Martes,
+                        NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+                        NaiveTime::from_hms_opt(11, 0, 0).unwrap(),
+                        Some("VIRTUAL".to_string()),
+                    )],
+                ),
+            ],
+        );
+
+        let m2 = Materia::new(
+            "IOT",
+            "IoT",
+            2.0,
+            vec![
+                Comision::new(
+                    "6001",
+                    Some("PROF EVITADO".to_string()),
+                    vec![crear_bloque(DiaSemana::Martes, 7, 0, 9, 0)],
+                ),
+                Comision::new(
+                    "6002",
+                    Some("PROF PRIORITARIO".to_string()),
+                    vec![crear_bloque(DiaSemana::Jueves, 9, 0, 11, 0)],
+                ),
+            ],
+        );
+
+        let mut prefs = PreferenciasHorario::default();
+        prefs.preferir_manana = true;
+        prefs.filtro_virtual = FiltroVirtual::SoloVirtual;
+        // Con SoloVirtual, m2 (que es presencial) no pasa si no tiene virtual; probemos PreferirVirtual + max 1 por día
+        prefs.filtro_virtual = FiltroVirtual::PreferirVirtual;
+        prefs.max_clases_por_dia = Some(1);
+        prefs.toggle_profesor_evitado_en_materia("IOT", "PROF EVITADO");
+        prefs.nrcs_prioritarios.insert("5002".to_string());
+        prefs.toggle_profesor_prioritario("PROF PRIORITARIO");
+
+        let horarios = generar_horarios(&[m1, m2], &prefs, 10);
+        assert!(!horarios.is_empty());
+        // Ningún horario debe tener más de 1 clase el mismo día
+        for h in &horarios {
+            let coms: Vec<&Comision> = h.asignaciones.iter().map(|(_, _, c)| c).collect();
+            for bloques in agrupar_bloques_por_dia(&coms).values() {
+                assert!(bloques.len() <= 1);
+            }
+        }
+        // La mejor opción debe elegir 5002 (virtual, mañana, NRC prioritario) y 6002 (jueves, prof prioritario)
+        assert_eq!(horarios[0].asignaciones[0].2.nrc, "5002");
+        assert_eq!(horarios[0].asignaciones[1].2.nrc, "6002");
+    }
+
+    #[test]
+    fn test_filtro_solo_virtual_y_solo_presencial() {
+        let m1 = Materia::new(
+            "CORE",
+            "Core IV",
+            2.0,
+            vec![
+                Comision::with_details(
+                    "1",
+                    None,
+                    Some("PRESENCIAL".to_string()),
+                    Some("P1".to_string()),
+                    vec![crear_bloque(DiaSemana::Lunes, 7, 0, 9, 0)],
+                ),
+                Comision::with_details(
+                    "2",
+                    None,
+                    Some("VIRTUAL".to_string()),
+                    Some("P2".to_string()),
+                    vec![crear_bloque(DiaSemana::Martes, 7, 0, 9, 0)],
+                ),
+            ],
+        );
+
+        let mut prefs_v = PreferenciasHorario::default();
+        prefs_v.filtro_virtual = FiltroVirtual::SoloVirtual;
+        let res_v = generar_horarios(std::slice::from_ref(&m1), &prefs_v, 10);
+        assert_eq!(res_v.len(), 1);
+        assert_eq!(res_v[0].asignaciones[0].2.nrc, "2");
+
+        let mut prefs_p = PreferenciasHorario::default();
+        prefs_p.filtro_virtual = FiltroVirtual::SoloPresencial;
+        let res_p = generar_horarios(&[m1], &prefs_p, 10);
+        assert_eq!(res_p.len(), 1);
+        assert_eq!(res_p[0].asignaciones[0].2.nrc, "1");
     }
 }

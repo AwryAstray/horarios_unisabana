@@ -11,11 +11,11 @@ Este documento es el registro vivo del proyecto. Debe mantenerse actualizado cad
 | **lib.rs** | `src/lib.rs` | ✅ Estable | Raíz de la biblioteca del proyecto; expone los módulos internos. |
 | **main.rs** | `src/main.rs` | ✅ Estable | Punto de entrada del ejecutable nativo; inicializa la ventana con `eframe::run_native` y configura fuentes. |
 | **fonts.rs** | `src/fonts.rs` | ✅ Estable | Carga offline de tipografías Inter estáticas (`Inter_18pt-Regular.ttf` e `Inter_18pt-Bold.ttf`) mediante `include_bytes!`. |
-| **models.rs** | `src/models.rs` | ✅ Estable | Modelos de dominio (`DiaSemana`, `BloqueHorario`, `Comision`, `Materia`, etc.) adaptados a SIGA con soporte de créditos en `f32`, detalles de sección (grupo, modalidad), fechas en bloques y abreviaturas `Miérc`/`V`. |
+| **models.rs** | `src/models.rs` | ✅ Estable | Modelos de dominio (`DiaSemana`, `BloqueHorario`, `Comision`, `Materia`, `FiltroVirtual`, `PreferenciasHorario`) con soporte SIGA, modalidad `VIRTUAL`, exclusiones estrictas y prioridades. |
 | **parser.rs** | `src/parser.rs` | ✅ Estable | Parser para SIGA Académico (PeopleSoft): reconstrucción multilínea de aulas, docentes y rangos de fechas, conservación de múltiples bloques por `Comision`, `parsear_hora_siga`, `acumular_materias` sin duplicar NRCs y pruebas unitarias con muestras reales. |
-| **scheduler.rs** | `src/scheduler.rs` | ✅ Estable | Algoritmo de backtracking para combinaciones sin choque, métricas de huecos y puntuación. |
-| **storage.rs** | `src/storage.rs` | ✅ Estable | Persistencia local en archivo JSON (`serde_json`) para modo 100% offline. |
-| **ui.rs** | `src/ui.rs` | ✅ Estable | Interfaz gráfica inmediata con `egui`: tipografía Inter nativa, botón de selección PDF con `rfd`, panel de materias y vista semanal de calendario mostrando salones y rangos de fechas. |
+| **scheduler.rs** | `src/scheduler.rs` | ✅ Estable | Motor de generación por backtracking (MRV) con exclusiones estrictas, límite máximo de clases por día, filtro `VIRTUAL`, prioridad por materia/NRC/profesor, jornada de mañana, días libres y reducción de huecos. |
+| **storage.rs** | `src/storage.rs` | ✅ Estable | Persistencia local en archivo JSON (`serde_json`) con carga, guardado y eliminación (`eliminar_datos`) para modo 100% offline. |
+| **ui.rs** | `src/ui.rs` | ✅ Estable | Interfaz gráfica `egui` con fuente Inter nativa, importación múltiple de PDFs sin volcar en calendario, cuadrícula semanal fija 07:00–19:00 (`Lunes`–`Sábado`), filtros/exclusiones/prioridades y borrado individual/total. |
 
 ---
 
@@ -30,6 +30,7 @@ Para preservar la coherencia en todo el código fuente, referenciar siempre esto
   - Registra `Inter-Bold` dentro de la familia personalizada `FontFamily::Name("InterBold".into())` para encabezados y títulos destacados.
 
 ### `src/models.rs`
+- **`normalizar_texto_clave(s: &str) -> String`**
 - **`DiaSemana`** (Enum):
   - Variantes: `Lunes`, `Martes`, `Miercoles`, `Jueves`, `Viernes`, `Sabado`.
   - Constante: `DiaSemana::ALL -> [DiaSemana; 6]`.
@@ -39,15 +40,19 @@ Para preservar la coherencia en todo el código fuente, referenciar siempre esto
   - Métodos: `new(dia, hora_inicio, hora_fin, aula)`, `with_fechas(dia, hora_inicio, hora_fin, aula, fechas)`, `choca_con(&self, other: &BloqueHorario) -> bool`, `duracion_minutos(&self) -> u32`.
 - **`Comision`** (Struct):
   - Campos: `pub nrc: String`, `pub grupo: Option<String>`, `pub modalidad: Option<String>`, `pub profesor: Option<String>`, `pub bloques: Vec<BloqueHorario>`.
-  - Métodos: `new(nrc, profesor, bloques)`, `with_details(nrc, grupo, modalidad, profesor, bloques)`, `choca_con(&self, other: &Comision) -> bool`, `dias(&self) -> BTreeSet<DiaSemana>`.
+  - Métodos: `new(nrc, profesor, bloques)`, `with_details(nrc, grupo, modalidad, profesor, bloques)`, `choca_con(&self, other: &Comision) -> bool`, `dias(&self) -> BTreeSet<DiaSemana>`, `es_virtual(&self) -> bool`.
 - **`Materia`** (Struct):
   - Campos: `pub codigo: String`, `pub nombre: String`, `pub creditos: f32`, `pub comisiones: Vec<Comision>`.
   - Métodos: `new(codigo, nombre, creditos, comisiones)`.
 - **`CalificacionProfesor`** (Enum):
   - Variantes: `Bueno`, `Neutral`, `Evitar`.
   - Métodos: `etiqueta(&self) -> &'static str`, `puntuacion_base(&self) -> f64`.
+- **`FiltroVirtual`** (Enum):
+  - Variantes: `SinPreferencia`, `PreferirVirtual`, `PreferirPresencial`, `SoloVirtual`, `SoloPresencial`.
+  - Constante: `FiltroVirtual::ALL -> [FiltroVirtual; 5]`, método `etiqueta(&self) -> &'static str`.
 - **`PreferenciasHorario`** (Struct):
-  - Campos: `pub rango_inicio: Option<NaiveTime>`, `pub rango_fin: Option<NaiveTime>`, `pub dias_libres_deseados: Vec<DiaSemana>`, `pub max_minutos_huecos_deseados: u32`, `pub preferir_sin_huecos: bool`, `pub calificaciones_profesores: HashMap<String, CalificacionProfesor>`.
+  - Campos: `pub rango_inicio: Option<NaiveTime>`, `pub rango_fin: Option<NaiveTime>`, `pub dias_libres_deseados: Vec<DiaSemana>`, `pub max_minutos_huecos_deseados: u32`, `pub preferir_sin_huecos: bool`, `pub calificaciones_profesores: HashMap<String, CalificacionProfesor>`, `pub preferir_manana: bool`, `pub filtro_virtual: FiltroVirtual`, `pub max_clases_por_dia: Option<u32>`, `pub materias_excluidas: BTreeSet<String>`, `pub materias_prioritarias: BTreeSet<String>`, `pub nrcs_excluidos: BTreeSet<String>`, `pub nrcs_prioritarios: BTreeSet<String>`, `pub profesores_excluidos: BTreeSet<String>`, `pub profesores_prioritarios: BTreeSet<String>`, `pub profesores_evitados_por_materia: HashMap<String, BTreeSet<String>>`.
+  - Métodos auxiliares: `es_profesor_excluido`, `es_profesor_prioritario`, `es_profesor_evitado_en_materia`, `calificacion_profesor`, `toggle_profesor_excluido`, `toggle_profesor_prioritario`, `toggle_profesor_evitado_en_materia`.
   - Rasgo: `Default::default()`.
 
 ### `src/parser.rs`
@@ -69,7 +74,9 @@ Para preservar la coherencia en todo el código fuente, referenciar siempre esto
 - **`calcular_huecos_dia(bloques: &[BloqueHorario]) -> u32`**
 - **`calcular_huecos_semana(comisiones: &[&Comision]) -> u32`**
 - **`calcular_dias_libres(comisiones: &[&Comision]) -> Vec<DiaSemana>`**
+- **`comision_permitida(codigo_materia: &str, comision: &Comision, preferencias: &PreferenciasHorario) -> bool`**
 - **`puntuar_horario(comisiones: &[&Comision], preferencias: &PreferenciasHorario) -> f64`**
+- **`puntuar_asignaciones(asignaciones: &[(&str, &Comision)], preferencias: &PreferenciasHorario) -> f64`**
 - **`generar_horarios(materias: &[Materia], preferencias: &PreferenciasHorario, max_resultados: usize) -> Vec<HorarioPropuesto>`**
 
 ### `src/storage.rs`
@@ -82,16 +89,35 @@ Para preservar la coherencia en todo el código fuente, referenciar siempre esto
 - **`ruta_predeterminada() -> PathBuf`** (Retorna `horarios_unisabana_data.json`)
 - **`cargar_datos<P: AsRef<Path>>(ruta: P) -> Result<AppStateData, StorageError>`**
 - **`guardar_datos<P: AsRef<Path>>(ruta: P, data: &AppStateData) -> Result<(), StorageError>`**
+- **`eliminar_datos<P: AsRef<Path>>(ruta: P) -> Result<(), StorageError>`**
 
 ### `src/ui.rs`
 - **`HorariosApp`** (Struct):
-  - Campos: `pub materias: Vec<Materia>`, `pub preferencias: PreferenciasHorario`, `pub horarios_propuestos: Vec<HorarioPropuesto>`, `pub horario_seleccionado: usize`, `pub mensaje_estado: String`, `pub error_mensaje: Option<String>`.
-  - Métodos: `new(cc: &eframe::CreationContext<'_>) -> Self`, `abrir_archivo_pdf(&mut self)`, `recalcular_horarios(&mut self)`, `persistir_estado(&mut self)`.
+  - Campos públicos: `pub materias: Vec<Materia>`, `pub preferencias: PreferenciasHorario`, `pub horarios_propuestos: Vec<HorarioPropuesto>`, `pub horario_seleccionado: usize`, `pub horarios_guardados: Vec<HorarioGuardado>`, `pub mensaje_estado: String`, `pub error_mensaje: Option<String>`.
+  - Métodos: `desde_ruta(ruta_datos: PathBuf) -> Self`, `new(cc: &eframe::CreationContext<'_>) -> Self`, `abrir_archivo_pdf(&mut self)`, `importar_pdfs_desde_rutas(&mut self, rutas: &[PathBuf])`, `recalcular_horarios(&mut self)`, `persistir_estado(&mut self)`, `guardar_horario_actual(&mut self)`, `eliminar_materia(&mut self, index: usize)`, `eliminar_horario_guardado(&mut self, index: usize)`, `reiniciar_todo(&mut self)`.
   - Implementación: `eframe::App` (`update`).
 
 ---
 
 ## 3. Historial de Cambios
+
+### [2026-12-04] - Fase 5: Cuadrícula semanal fija 07:00–19:00, filtros estrictos/prioridades y borrado completo
+- **Motivo:** Separar la importación de PDFs de la visualización en el calendario, implementar una tabla horaria semanal fija de 07:00 a 19:00, añadir exclusiones estrictas/prioridades/filtros avanzados y habilitar eliminación individual y reinicio completo de datos.
+- **Cambios realizados:**
+  1. **Modelos (`src/models.rs`):**
+     - Agregado enum `FiltroVirtual`, función `normalizar_texto_clave`, método `Comision::es_virtual` y campos en `PreferenciasHorario`: `preferir_manana`, `filtro_virtual`, `max_clases_por_dia`, `materias_excluidas`, `materias_prioritarias`, `nrcs_excluidos`, `nrcs_prioritarios`, `profesores_excluidos`, `profesores_prioritarios` y `profesores_evitados_por_materia` (con `#[serde(default)]`).
+  2. **Planificador (`src/scheduler.rs`):**
+     - Implementadas validaciones estrictas en `comision_permitida` (exclusión de materias, NRCs, profesores y `SoloVirtual`/`SoloPresencial`) y poda incremental para `max_clases_por_dia` dentro de `generar_horarios`.
+     - Implementadas `puntuar_horario` y `puntuar_asignaciones` considerando preferencia por la mañana, evitar profesores por materia, prioridad por materia/NRC/profesor, modalidad virtual, días libres y reducción de huecos.
+  3. **Persistencia (`src/storage.rs`):**
+     - Agregada `eliminar_datos` para borrar `horarios_unisabana_data.json` al reiniciar datos.
+  4. **Interfaz Gráfica (`src/ui.rs`):**
+     - Importación múltiple de PDFs (`pick_files` + `importar_pdfs_desde_rutas`) que acumula y persiste en disco sin volcar secciones al calendario; el calendario solo muestra un horario al generar o seleccionar un horario guardado.
+     - Cuadrícula semanal fija de `07:00` a `19:00` (`Lunes` a `Sábado`) con bloques posicionados proporcionalmente por `hora_inicio` y `hora_fin`, colores por materia y tooltips detallados.
+     - Pestañas laterales de `Materias` (priorizar, excluir, eliminar materia, reglas por NRC y profesor), `Filtros` (mañana, huecos, franja, `VIRTUAL`, límite diario, días libres) y `Opciones / Guardados` (navegación, guardar horario, ver y eliminar horarios guardados), además de `Reiniciar Todo` con confirmación en barra superior.
+     - Se mantuvo `Inter` cargada desde `src/fonts.rs`.
+  5. **Pruebas y Verificación:**
+     - Agregadas pruebas unitarias en `scheduler.rs`, `storage.rs` y `ui.rs` (18 pruebas pasando en total, 0 errores, 0 warnings).
 
 ### [2026-12-04] - Fase 4: Corrección de compilación y parser SIGA real multilínea/multibloque
 - **Motivo:** Resolver los errores de compilación en `src/ui.rs` (`acumular_materias` y `BloqueHorario.fechas`), alinear los modelos de dominio con lo documentado en `BITACORA.md` y adaptar el parser a los PDFs reales exportados desde SIGA La Sabana.
