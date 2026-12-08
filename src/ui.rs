@@ -1138,6 +1138,11 @@ impl HorariosApp {
                 let color_linea = Color32::from_gray(70);
                 let color_linea_suave = Color32::from_gray(48);
                 let color_header_bg = Color32::from_gray(38);
+                let color_texto_hora = if ui.visuals().dark_mode {
+                    Color32::from_gray(225)
+                } else {
+                    Color32::from_gray(30)
+                };
 
                 // Fondo de encabezados de días
                 painter.rect_filled(
@@ -1184,12 +1189,24 @@ impl HorariosApp {
                     Stroke::new(1.0_f32, color_linea),
                 );
 
+                // Recorte estricto por debajo del encabezado para evitar que "07:00" invada "Hora"
+                let horas_clip_rect = Rect::from_min_max(
+                    Pos2::new(rect_total.left(), grid_top),
+                    Pos2::new(grid_left, rect_total.bottom()),
+                );
+                let horas_painter = painter.with_clip_rect(horas_clip_rect);
+
                 // Líneas horizontales y etiquetas de hora de 07:00 a 19:00
                 for h_idx in 0..=TOTAL_HORAS {
                     let y = grid_top + (h_idx as f32) * ALTO_HORA;
                     let hora = 7 + h_idx;
+                    let x_inicio_linea = if h_idx == 0 {
+                        rect_total.left()
+                    } else {
+                        grid_left
+                    };
                     painter.line_segment(
-                        [Pos2::new(grid_left, y), Pos2::new(grid_right, y)],
+                        [Pos2::new(x_inicio_linea, y), Pos2::new(grid_right, y)],
                         Stroke::new(1.0_f32, color_linea),
                     );
                     if h_idx < TOTAL_HORAS {
@@ -1201,12 +1218,18 @@ impl HorariosApp {
                             Stroke::new(0.5_f32, color_linea_suave),
                         );
                     }
-                    painter.text(
-                        Pos2::new(rect_total.left() + ANCHO_COL_HORA - 6.0, y),
-                        egui::Align2::RIGHT_CENTER,
+
+                    let (y_etiqueta, alineacion) = if h_idx < TOTAL_HORAS {
+                        (y + 4.0, egui::Align2::RIGHT_TOP)
+                    } else {
+                        (y - 3.0, egui::Align2::RIGHT_BOTTOM)
+                    };
+                    horas_painter.text(
+                        Pos2::new(rect_total.left() + ANCHO_COL_HORA - 6.0, y_etiqueta),
+                        alineacion,
                         format!("{hora:02}:00"),
-                        FontId::proportional(11.0),
-                        Color32::LIGHT_GRAY,
+                        FontId::proportional(11.5),
+                        color_texto_hora,
                     );
                 }
 
@@ -1323,6 +1346,72 @@ impl HorariosApp {
                 }
             });
     }
+
+    fn render_pestanas_principales(&mut self, ui: &mut egui::Ui) {
+        let es_dark = ui.visuals().dark_mode;
+        let pestanas = [
+            (PestanaPrincipal::Planificador, "Planificador".to_string()),
+            (
+                PestanaPrincipal::HorariosGuardados,
+                format!("Horarios Guardados ({})", self.horarios_guardados.len()),
+            ),
+        ];
+
+        ui.horizontal(|ui| {
+            for (tab, etiqueta) in pestanas {
+                let activa = self.pestana_principal == tab;
+                let (fill, stroke_color, text_color) = if activa {
+                    if es_dark {
+                        (
+                            Color32::from_gray(85),
+                            Color32::from_gray(150),
+                            Color32::WHITE,
+                        )
+                    } else {
+                        (
+                            Color32::from_gray(198),
+                            Color32::from_gray(95),
+                            Color32::from_gray(20),
+                        )
+                    }
+                } else if es_dark {
+                    (
+                        Color32::from_gray(46),
+                        Color32::from_gray(72),
+                        Color32::from_gray(175),
+                    )
+                } else {
+                    (
+                        Color32::from_gray(238),
+                        Color32::from_gray(200),
+                        Color32::from_gray(90),
+                    )
+                };
+
+                let font_family = if activa {
+                    FontFamily::Name(INTER_BOLD_FAMILY.into())
+                } else {
+                    FontFamily::Proportional
+                };
+
+                let boton = egui::Button::new(
+                    RichText::new(etiqueta)
+                        .font(FontId::new(13.5, font_family))
+                        .color(text_color),
+                )
+                .fill(fill)
+                .stroke(Stroke::new(
+                    if activa { 1.5_f32 } else { 1.0_f32 },
+                    stroke_color,
+                ))
+                .corner_radius(CornerRadius::same(4));
+
+                if ui.add(boton).clicked() {
+                    self.pestana_principal = tab;
+                }
+            }
+        });
+    }
 }
 
 fn render_tooltip_bloque(
@@ -1400,28 +1489,7 @@ impl eframe::App for HorariosApp {
             ui.separator();
 
             // Navegación por pestañas principales: Planificador vs Horarios Guardados
-            ui.horizontal(|ui| {
-                ui.selectable_value(
-                    &mut self.pestana_principal,
-                    PestanaPrincipal::Planificador,
-                    RichText::new("📅 Planificador").font(FontId::new(
-                        13.5,
-                        FontFamily::Name(INTER_BOLD_FAMILY.into()),
-                    )),
-                );
-                ui.selectable_value(
-                    &mut self.pestana_principal,
-                    PestanaPrincipal::HorariosGuardados,
-                    RichText::new(format!(
-                        "💾 Horarios Guardados ({})",
-                        self.horarios_guardados.len()
-                    ))
-                    .font(FontId::new(
-                        13.5,
-                        FontFamily::Name(INTER_BOLD_FAMILY.into()),
-                    )),
-                );
-            });
+            self.render_pestanas_principales(ui);
 
             ui.horizontal_wrapped(|ui| {
                 ui.small(&self.mensaje_estado);

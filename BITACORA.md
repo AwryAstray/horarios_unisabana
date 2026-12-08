@@ -9,19 +9,25 @@ Este documento es el registro vivo del proyecto. Debe mantenerse actualizado cad
 | Módulo | Ruta | Estado | Descripción |
 | :--- | :--- | :---: | :--- |
 | **lib.rs** | `src/lib.rs` | ✅ Estable | Raíz de la biblioteca del proyecto; expone los módulos internos. |
-| **main.rs** | `src/main.rs` | ✅ Estable | Punto de entrada del ejecutable nativo; inicializa la ventana con `eframe::run_native` y configura fuentes. |
+| **build.rs** | `build.rs` | ✅ Estable | Script de compilación que incrusta `assets/icon.ico` en el ejecutable `.exe` de Windows mediante `winresource`. |
+| **main.rs** | `src/main.rs` | ✅ Estable | Punto de entrada del ejecutable nativo; inicializa la ventana con `eframe::run_native`, configura fuentes Inter e ícono de ventana (`with_icon`) desde `assets/icon.ico`. |
 | **fonts.rs** | `src/fonts.rs` | ✅ Estable | Carga offline de tipografías Inter estáticas (`Inter_18pt-Regular.ttf` e `Inter_18pt-Bold.ttf`) mediante `include_bytes!`. |
 | **models.rs** | `src/models.rs` | ✅ Estable | Modelos de dominio (`DiaSemana`, `BloqueHorario`, `Comision`, `Materia`, `FiltroVirtual`, `PreferenciasHorario`) con soporte SIGA, modalidad `VIRTUAL`, exclusiones estrictas y prioridades. |
 | **parser.rs** | `src/parser.rs` | ✅ Estable | Parser para SIGA Académico (PeopleSoft): reconstrucción multilínea de aulas, docentes y rangos de fechas, conservación de múltiples bloques por `Comision`, `parsear_hora_siga`, `acumular_materias` sin duplicar NRCs y pruebas unitarias con muestras reales. |
 | **scheduler.rs** | `src/scheduler.rs` | ✅ Estable | Motor de generación por backtracking (MRV) con exclusiones estrictas, límite máximo de clases por día, filtro `VIRTUAL`, prioridad por materia/NRC/profesor, jornada de mañana, días libres y reducción de huecos. |
-| **storage.rs** | `src/storage.rs` | ✅ Estable | Persistencia local en archivo JSON (`serde_json`) con carga, guardado, eliminación (`eliminar_datos`) y soporte compatible hacia atrás para notas en `HorarioGuardado` (`#[serde(default)]`). |
-| **ui.rs** | `src/ui.rs` | ✅ Estable | Interfaz gráfica `egui` con fuente Inter nativa, navegación por pestañas (`Planificador` y `Horarios Guardados`), edición y persistencia de notas en horarios guardados, importación múltiple de PDFs sin volcar en calendario, cuadrícula semanal fija 07:00–19:00 (`Lunes`–`Sábado`), filtros/exclusiones/prioridades y borrado individual/total. |
+| **storage.rs** | `src/storage.rs` | ✅ Estable | Persistencia local en archivo JSON (`serde_json`) dentro de `Documentos\HorariosUnisabana\horarios_unisabana_data.json` (`dirs::document_dir()` con fallback a `Documents`), con creación automática de carpeta, carga, guardado, eliminación (`eliminar_datos`) y notas en `HorarioGuardado`. |
+| **ui.rs** | `src/ui.rs` | ✅ Estable | Interfaz gráfica `egui` con fuente Inter nativa, pestañas `Planificador` y `Horarios Guardados (N)` sin emojis problemáticos y estilo gris neutro coherente, edición y persistencia de notas en horarios guardados, importación múltiple de PDFs sin volcar en calendario, cuadrícula semanal fija 07:00–19:00 (`Lunes`–`Sábado`), filtros/exclusiones/prioridades y borrado individual/total. |
 
 ---
 
 ## 2. Nombres Exactos de Structs, Enums y Funciones Clave
 
 Para preservar la coherencia en todo el código fuente, referenciar siempre estos identificadores:
+
+### `src/main.rs` y `build.rs`
+- **`APP_ICON_ICO`** (Constante): `&[u8]` incrustado desde `../assets/icon.ico`.
+- **`cargar_icono_ventana() -> Option<eframe::egui::IconData>`**: Decodifica `assets/icon.ico` a RGBA para `ViewportBuilder::with_icon`.
+- **`build.rs`**: Usa `winresource::WindowsResource` en `#[cfg(target_os = "windows")]` para incrustar `assets/icon.ico` al compilar el `.exe`.
 
 ### `src/fonts.rs`
 - **`INTER_BOLD_FAMILY`** (Constante): `&str = "InterBold"`
@@ -80,13 +86,15 @@ Para preservar la coherencia en todo el código fuente, referenciar siempre esto
 - **`generar_horarios(materias: &[Materia], preferencias: &PreferenciasHorario, max_resultados: usize) -> Vec<HorarioPropuesto>`**
 
 ### `src/storage.rs`
+- **`NOMBRE_CARPETA_DATOS`** (`"HorariosUnisabana"`), **`NOMBRE_ARCHIVO_DATOS`** (`"horarios_unisabana_data.json"`).
 - **`HorarioGuardado`** (Struct):
   - Campos: `pub nombre: String`, `pub fecha_creacion: String`, `pub selecciones: Vec<(String, String)>`, `pub nota: String` (`#[serde(default)]`).
 - **`AppStateData`** (Struct):
   - Campos: `pub materias: Vec<Materia>`, `pub preferencias: PreferenciasHorario`, `pub horarios_guardados: Vec<HorarioGuardado>`.
 - **`StorageError`** (Enum):
   - Variantes: `Io(io::Error)`, `Json(serde_json::Error)`.
-- **`ruta_predeterminada() -> PathBuf`** (Retorna `horarios_unisabana_data.json`)
+- **`resolver_ruta_en_documentos(document_dir: Option<PathBuf>, home_dir: Option<PathBuf>) -> PathBuf`**
+- **`ruta_predeterminada() -> PathBuf`** (Retorna `<Documentos>\HorariosUnisabana\horarios_unisabana_data.json` usando `dirs::document_dir()` con fallback a `Documents` y crea la carpeta si no existe)
 - **`cargar_datos<P: AsRef<Path>>(ruta: P) -> Result<AppStateData, StorageError>`**
 - **`guardar_datos<P: AsRef<Path>>(ruta: P, data: &AppStateData) -> Result<(), StorageError>`**
 - **`eliminar_datos<P: AsRef<Path>>(ruta: P) -> Result<(), StorageError>`**
@@ -96,12 +104,36 @@ Para preservar la coherencia en todo el código fuente, referenciar siempre esto
 - **`PestanaLateral`** (Enum interno): `Materias`, `Filtros`, `Opciones`.
 - **`HorariosApp`** (Struct):
   - Campos públicos: `pub materias: Vec<Materia>`, `pub preferencias: PreferenciasHorario`, `pub horarios_propuestos: Vec<HorarioPropuesto>`, `pub horario_seleccionado: usize`, `pub horarios_guardados: Vec<HorarioGuardado>`, `pub mensaje_estado: String`, `pub error_mensaje: Option<String>`.
-  - Métodos: `desde_ruta(ruta_datos: PathBuf) -> Self`, `new(cc: &eframe::CreationContext<'_>) -> Self`, `abrir_archivo_pdf(&mut self)`, `importar_pdfs_desde_rutas(&mut self, rutas: &[PathBuf])`, `recalcular_horarios(&mut self)`, `persistir_estado(&mut self)`, `guardar_horario_actual(&mut self)`, `actualizar_nota_horario_guardado(&mut self, index: usize, nueva_nota: impl Into<String>)`, `eliminar_materia(&mut self, index: usize)`, `eliminar_horario_guardado(&mut self, index: usize)`, `reiniciar_todo(&mut self)`.
+  - Métodos: `desde_ruta(ruta_datos: PathBuf) -> Self`, `new(cc: &eframe::CreationContext<'_>) -> Self`, `abrir_archivo_pdf(&mut self)`, `importar_pdfs_desde_rutas(&mut self, rutas: &[PathBuf])`, `recalcular_horarios(&mut self)`, `persistir_estado(&mut self)`, `guardar_horario_actual(&mut self)`, `actualizar_nota_horario_guardado(&mut self, index: usize, nueva_nota: impl Into<String>)`, `eliminar_materia(&mut self, index: usize)`, `eliminar_horario_guardado(&mut self, index: usize)`, `reiniciar_todo(&mut self)`, `render_pestanas_principales(&mut self, ui: &mut egui::Ui)`.
   - Implementación: `eframe::App` (`update`).
 
 ---
 
 ## 3. Historial de Cambios
+
+### [2026-12-08] - Fase 8: Estilo neutro en pestañas, almacenamiento en Documentos e ícono nativo
+- **Motivo:** Eliminar emojis no soportados (`?`) en las pestañas principales y darles estilo gris neutro sin azul saturado, mover la persistencia a `Documentos\HorariosUnisabana\` y agregar ícono nativo de ventana y ejecutable Windows.
+- **Cambios realizados:**
+  1. **Pestañas principales (`src/ui.rs`):**
+     - Eliminados los emojis de `Planificador` y `Horarios Guardados (N)` para evitar caracteres `?`.
+     - Implementado `render_pestanas_principales` con botones de estilo gris neutro coherentes con la barra superior y clara diferenciación de la pestaña activa (`InterBold`, relleno y borde grises) sin azul saturado.
+  2. **Persistencia en `Documentos` (`Cargo.toml`, `src/storage.rs`):**
+     - Agregada dependencia `dirs = "6.0"`.
+     - Actualizada `ruta_predeterminada()` mediante `resolver_ruta_en_documentos` para usar `dirs::document_dir()` (con fallback a `<home>/Documents` o `Documents`) apuntando a `HorariosUnisabana\horarios_unisabana_data.json`, creando la carpeta automáticamente y manteniendo borrado/reinicio limpio e idempotente en `eliminar_datos`.
+     - Agregada prueba unitaria `test_resolver_ruta_en_documentos_y_fallbacks`.
+  3. **Ícono de ventana y ejecutable (`Cargo.toml`, `build.rs`, `src/main.rs`, `assets/icon.ico`):**
+     - Habilitada dependencia `image` (`ico`, `png`) y `winresource = "0.1"` en `build-dependencies` de Windows.
+     - Configurado `cargar_icono_ventana()` en `src/main.rs` incrustando `assets/icon.ico` con `include_bytes!` y aplicándolo en `ViewportBuilder::with_icon`.
+     - Creado `build.rs` para incrustar `assets/icon.ico` en el `.exe` al compilar en Windows.
+     - Agregada prueba unitaria `test_cargar_icono_ventana_desde_assets_ico`.
+
+### [2026-12-08] - Fase 7: Ajuste de etiquetas de hora y contraste en el Calendario Semanal
+- **Motivo:** Evitar que la etiqueta `07:00` se superponga con el encabezado `Hora` y mejorar la legibilidad de las horas en la columna izquierda sobre fondos claros.
+- **Cambios realizados:**
+  1. **Interfaz Gráfica (`src/ui.rs`):**
+     - En `render_cuadricula_calendario`, se aplicó `with_clip_rect` estrictamente por debajo de `grid_top` (`horas_painter`) para la columna de horas, evitando cualquier invasión sobre el encabezado `Hora`.
+     - Se ajustó la posición vertical de cada etiqueta (`07:00`–`18:00` con `Align2::RIGHT_TOP` en `y + 4.0` y `19:00` con `Align2::RIGHT_BOTTOM` en `y - 3.0`), además de extender la línea horizontal superior (`h_idx == 0`) debajo de `Hora`.
+     - Se mejoró el contraste y tamaño del texto horario (`FontId::proportional(11.5)`) usando color oscuro de alto contraste (`Color32::from_gray(30)`) en modo claro y claro (`Color32::from_gray(225)`) en modo oscuro.
 
 ### [2026-12-08] - Fase 6: Pestaña independiente de Horarios Guardados y notas persistentes
 - **Motivo:** Separar la gestión de horarios guardados de la vista principal de carga, filtros y generación, y permitir agregar y editar notas por horario guardado con persistencia local en JSON.

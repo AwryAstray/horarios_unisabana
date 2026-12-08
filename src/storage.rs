@@ -4,6 +4,9 @@ use std::fs::File;
 use std::io::{self, BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 
+pub const NOMBRE_CARPETA_DATOS: &str = "HorariosUnisabana";
+pub const NOMBRE_ARCHIVO_DATOS: &str = "horarios_unisabana_data.json";
+
 /// Estructura para persistir un horario que el estudiante decidió guardar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HorarioGuardado {
@@ -53,9 +56,28 @@ impl From<serde_json::Error> for StorageError {
     }
 }
 
-/// Ruta predeterminada del archivo JSON local de datos.
+/// Construye la ruta `<Documentos>/HorariosUnisabana/horarios_unisabana_data.json`
+/// con fallback a `<Home>/Documents` o `Documents` si no está disponible `document_dir`.
+pub fn resolver_ruta_en_documentos(
+    document_dir: Option<PathBuf>,
+    home_dir: Option<PathBuf>,
+) -> PathBuf {
+    let base_docs = document_dir
+        .or_else(|| home_dir.map(|h| h.join("Documents")))
+        .unwrap_or_else(|| PathBuf::from("Documents"));
+    base_docs
+        .join(NOMBRE_CARPETA_DATOS)
+        .join(NOMBRE_ARCHIVO_DATOS)
+}
+
+/// Ruta predeterminada del archivo JSON local de datos dentro de
+/// `Documentos\HorariosUnisabana\horarios_unisabana_data.json`, creando la carpeta si no existe.
 pub fn ruta_predeterminada() -> PathBuf {
-    PathBuf::from("horarios_unisabana_data.json")
+    let ruta = resolver_ruta_en_documentos(dirs::document_dir(), dirs::home_dir());
+    if let Some(parent) = ruta.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    ruta
 }
 
 /// Carga los datos desde un archivo JSON. Si no existe, retorna el estado por defecto.
@@ -71,7 +93,8 @@ pub fn cargar_datos<P: AsRef<Path>>(ruta: P) -> Result<AppStateData, StorageErro
     Ok(data)
 }
 
-/// Guarda los datos en formato JSON de forma atómica y legible (pretty).
+/// Guarda los datos en formato JSON de forma atómica y legible (pretty),
+/// creando la carpeta padre si aún no existe.
 pub fn guardar_datos<P: AsRef<Path>>(ruta: P, data: &AppStateData) -> Result<(), StorageError> {
     let path = ruta.as_ref();
     if let Some(parent) = path.parent() {
@@ -86,7 +109,7 @@ pub fn guardar_datos<P: AsRef<Path>>(ruta: P, data: &AppStateData) -> Result<(),
     Ok(())
 }
 
-/// Elimina el archivo JSON local de persistencia si existe.
+/// Elimina el archivo JSON local de persistencia si existe (limpio ante inexistencia).
 pub fn eliminar_datos<P: AsRef<Path>>(ruta: P) -> Result<(), StorageError> {
     let path = ruta.as_ref();
     if path.exists() {
@@ -101,15 +124,42 @@ mod tests {
     use std::env;
 
     #[test]
+    fn test_resolver_ruta_en_documentos_y_fallbacks() {
+        let docs = PathBuf::from("C:/Users/Estudiante/Documents");
+        assert_eq!(
+            resolver_ruta_en_documentos(Some(docs.clone()), None),
+            docs.join("HorariosUnisabana")
+                .join("horarios_unisabana_data.json")
+        );
+
+        let home = PathBuf::from("C:/Users/Estudiante");
+        assert_eq!(
+            resolver_ruta_en_documentos(None, Some(home.clone())),
+            home.join("Documents")
+                .join("HorariosUnisabana")
+                .join("horarios_unisabana_data.json")
+        );
+
+        assert_eq!(
+            resolver_ruta_en_documentos(None, None),
+            PathBuf::from("Documents")
+                .join("HorariosUnisabana")
+                .join("horarios_unisabana_data.json")
+        );
+    }
+
+    #[test]
     fn test_guardar_y_cargar_datos() {
-        let tmp_dir = env::temp_dir();
-        let test_file = tmp_dir.join("test_unisabana_storage.json");
+        let tmp_dir = env::temp_dir().join("test_unisabana_docs_sim");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let test_file = resolver_ruta_en_documentos(Some(tmp_dir.clone()), None);
 
         let mut data = AppStateData::default();
         data.materias
             .push(Materia::new("PROG1", "Programación I", 3.0, vec![]));
 
-        guardar_datos(&test_file, &data).expect("Debe guardar exitosamente");
+        guardar_datos(&test_file, &data).expect("Debe crear carpeta y guardar exitosamente");
+        assert!(test_file.exists());
         let cargado = cargar_datos(&test_file).expect("Debe cargar exitosamente");
 
         assert_eq!(cargado.materias.len(), 1);
@@ -117,8 +167,13 @@ mod tests {
 
         eliminar_datos(&test_file).expect("Debe eliminar archivo");
         assert!(!test_file.exists());
+        // Llamar de nuevo cuando ya no existe no debe fallar
+        eliminar_datos(&test_file).expect("Debe ser idempotente al borrar");
+
         let vacio = cargar_datos(&test_file).expect("Debe retornar default tras borrar");
         assert!(vacio.materias.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
