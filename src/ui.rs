@@ -16,10 +16,16 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PestanaPrincipal {
+    Planificador,
+    HorariosGuardados,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PestanaLateral {
     Materias,
     Filtros,
-    OpcionesYGuardados,
+    Opciones,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,9 +44,11 @@ pub struct HorariosApp {
     pub horarios_guardados: Vec<HorarioGuardado>,
     pub mensaje_estado: String,
     pub error_mensaje: Option<String>,
+    pestana_principal: PestanaPrincipal,
     pestana_lateral: PestanaLateral,
     vista_calendario: VistaCalendario,
     nombre_nuevo_guardado: String,
+    nota_nuevo_guardado: String,
     confirmando_reinicio: bool,
     ruta_datos: PathBuf,
 }
@@ -72,9 +80,11 @@ impl HorariosApp {
             horarios_guardados: datos.horarios_guardados,
             mensaje_estado: estado_inicial,
             error_mensaje: None,
+            pestana_principal: PestanaPrincipal::Planificador,
             pestana_lateral: PestanaLateral::Materias,
             vista_calendario: VistaCalendario::Ninguno,
             nombre_nuevo_guardado: String::new(),
+            nota_nuevo_guardado: String::new(),
             confirmando_reinicio: false,
             ruta_datos,
         }
@@ -104,34 +114,34 @@ impl HorariosApp {
         let mut errores: Vec<String> = Vec::new();
 
         for ruta in rutas {
-                match extraer_texto_pdf(&ruta) {
-                    Ok(texto) => match parsear_horarios_unisabana(&texto) {
-                        Ok(nuevas_materias) => {
-                            total_procesadas += nuevas_materias.len();
-                            acumular_materias(&mut self.materias, nuevas_materias);
-                            archivos_ok += 1;
-                        }
-                        Err(e) => errores.push(format!("{}: {e}", ruta.display())),
-                    },
+            match extraer_texto_pdf(ruta) {
+                Ok(texto) => match parsear_horarios_unisabana(&texto) {
+                    Ok(nuevas_materias) => {
+                        total_procesadas += nuevas_materias.len();
+                        acumular_materias(&mut self.materias, nuevas_materias);
+                        archivos_ok += 1;
+                    }
                     Err(e) => errores.push(format!("{}: {e}", ruta.display())),
-                }
+                },
+                Err(e) => errores.push(format!("{}: {e}", ruta.display())),
             }
+        }
 
-            if archivos_ok > 0 {
-                self.persistir_estado_interno();
-                self.mensaje_estado = format!(
-                    "{} PDF(s) importado(s) ({} materia(s) procesadas). Catálogo total: {} materia(s). Presiona 'Generar Opciones' para ver horarios.",
-                    archivos_ok,
-                    total_procesadas,
-                    self.materias.len()
-                );
-            }
+        if archivos_ok > 0 {
+            self.persistir_estado_interno();
+            self.mensaje_estado = format!(
+                "{} PDF(s) importado(s) ({} materia(s) procesadas). Catálogo total: {} materia(s). Presiona 'Generar Opciones' para ver horarios.",
+                archivos_ok,
+                total_procesadas,
+                self.materias.len()
+            );
+        }
 
-            if errores.is_empty() {
-                self.error_mensaje = None;
-            } else {
-                self.error_mensaje = Some(errores.join(" | "));
-            }
+        if errores.is_empty() {
+            self.error_mensaje = None;
+        } else {
+            self.error_mensaje = Some(errores.join(" | "));
+        }
     }
 
     /// Genera las combinaciones válidas de horarios según las preferencias y exclusiones actuales.
@@ -155,7 +165,8 @@ impl HorariosApp {
             self.error_mensaje = None;
         } else {
             self.vista_calendario = VistaCalendario::Propuesto(0);
-            self.pestana_lateral = PestanaLateral::OpcionesYGuardados;
+            self.pestana_principal = PestanaPrincipal::Planificador;
+            self.pestana_lateral = PestanaLateral::Opciones;
             self.mensaje_estado = format!(
                 "Se generaron {} opciones válidas de horario.",
                 self.horarios_propuestos.len()
@@ -188,7 +199,7 @@ impl HorariosApp {
         }
     }
 
-    /// Guarda la opción de horario generada que se está visualizando actualmente.
+    /// Guarda la opción de horario generada que se está visualizando actualmente, incluyendo su nota opcional.
     pub fn guardar_horario_actual(&mut self) {
         let idx = match self.vista_calendario {
             VistaCalendario::Propuesto(i) => i,
@@ -206,6 +217,7 @@ impl HorariosApp {
         } else {
             self.nombre_nuevo_guardado.trim().to_string()
         };
+        let nota = self.nota_nuevo_guardado.trim().to_string();
 
         let selecciones: Vec<(String, String)> = propuesto
             .asignaciones
@@ -217,13 +229,31 @@ impl HorariosApp {
             nombre: nombre.clone(),
             fecha_creacion: Local::now().format("%Y-%m-%d %H:%M").to_string(),
             selecciones,
+            nota,
         };
 
         self.horarios_guardados.push(guardado);
         self.nombre_nuevo_guardado.clear();
+        self.nota_nuevo_guardado.clear();
         if self.persistir_estado_interno() {
             self.mensaje_estado = format!("Horario '{nombre}' guardado correctamente.");
             self.error_mensaje = None;
+        }
+    }
+
+    /// Actualiza la nota de un horario guardado y la persiste en el archivo JSON local.
+    pub fn actualizar_nota_horario_guardado(
+        &mut self,
+        index: usize,
+        nueva_nota: impl Into<String>,
+    ) {
+        if let Some(guardado) = self.horarios_guardados.get_mut(index) {
+            guardado.nota = nueva_nota.into();
+            let nombre = guardado.nombre.clone();
+            if self.persistir_estado_interno() {
+                self.mensaje_estado = format!("Nota del horario '{nombre}' actualizada.");
+                self.error_mensaje = None;
+            }
         }
     }
 
@@ -292,7 +322,9 @@ impl HorariosApp {
         self.horario_seleccionado = 0;
         self.horarios_guardados.clear();
         self.vista_calendario = VistaCalendario::Ninguno;
+        self.pestana_principal = PestanaPrincipal::Planificador;
         self.nombre_nuevo_guardado.clear();
+        self.nota_nuevo_guardado.clear();
         self.confirmando_reinicio = false;
 
         match eliminar_datos(&self.ruta_datos) {
@@ -364,7 +396,11 @@ impl HorariosApp {
 
                     egui::Frame::group(ui.style())
                         .stroke(Stroke::new(
-                            if excluida || prioritaria { 1.5_f32 } else { 1.0_f32 },
+                            if excluida || prioritaria {
+                                1.5_f32
+                            } else {
+                                1.0_f32
+                            },
                             marco,
                         ))
                         .show(ui, |ui| {
@@ -792,122 +828,231 @@ impl HorariosApp {
         }
     }
 
-    fn render_panel_opciones_y_guardados(&mut self, ui: &mut egui::Ui) {
+    fn render_panel_opciones(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical()
             .id_salt("scroll_opciones")
             .show(ui, |ui| {
                 ui.strong("Opciones generadas");
                 if self.horarios_propuestos.is_empty() {
                     ui.label("Presiona 'Generar Opciones' para calcular combinaciones válidas.");
-                } else {
-                    ui.horizontal(|ui| {
-                        if ui.button("◀ Anterior").clicked() && self.horario_seleccionado > 0 {
-                            self.horario_seleccionado -= 1;
-                            self.vista_calendario =
-                                VistaCalendario::Propuesto(self.horario_seleccionado);
-                        }
-                        ui.label(format!(
-                            "{} / {}",
-                            self.horario_seleccionado + 1,
-                            self.horarios_propuestos.len()
-                        ));
-                        if ui.button("Siguiente ▶").clicked()
-                            && self.horario_seleccionado + 1 < self.horarios_propuestos.len()
-                        {
-                            self.horario_seleccionado += 1;
-                            self.vista_calendario =
-                                VistaCalendario::Propuesto(self.horario_seleccionado);
-                        }
-                    });
-
-                    if let Some(propuesto) = self.horarios_propuestos.get(self.horario_seleccionado)
-                    {
-                        ui.small(format!("Puntaje: {:.1}", propuesto.puntaje));
-                        ui.small(format!(
-                            "Huecos totales: {} min",
-                            propuesto.minutos_hueco_totales
-                        ));
-                        let libres: Vec<&str> =
-                            propuesto.dias_libres.iter().map(|d| d.nombre()).collect();
-                        ui.small(format!(
-                            "Días libres: {}",
-                            if libres.is_empty() {
-                                "Ninguno".to_string()
-                            } else {
-                                libres.join(", ")
-                            }
-                        ));
-
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.nombre_nuevo_guardado)
-                                    .hint_text("Nombre (opcional)")
-                                    .desired_width(140.0),
-                            );
-                            if ui.button("💾 Guardar horario").clicked() {
-                                self.guardar_horario_actual();
-                            }
-                        });
-                    }
-
-                    ui.add_space(6.0);
-                    let total = self.horarios_propuestos.len();
-                    for idx in 0..total {
-                        let p = &self.horarios_propuestos[idx];
-                        let seleccionado = matches!(
-                            self.vista_calendario,
-                            VistaCalendario::Propuesto(sel) if sel == idx
-                        );
-                        let resumen = format!(
-                            "Opción {} — {:.1} pts ({} min hueco)",
-                            idx + 1,
-                            p.puntaje,
-                            p.minutos_hueco_totales
-                        );
-                        if ui.selectable_label(seleccionado, resumen).clicked() {
-                            self.horario_seleccionado = idx;
-                            self.vista_calendario = VistaCalendario::Propuesto(idx);
-                        }
-                    }
+                    return;
                 }
 
-                ui.separator();
-                ui.strong(format!(
-                    "Horarios guardados ({})",
-                    self.horarios_guardados.len()
-                ));
-                if self.horarios_guardados.is_empty() {
-                    ui.small("Aún no has guardado ningún horario.");
-                } else {
-                    let mut eliminar_guardado_idx: Option<usize> = None;
-                    for idx in 0..self.horarios_guardados.len() {
-                        let g = &self.horarios_guardados[idx];
-                        let activo = matches!(
-                            self.vista_calendario,
-                            VistaCalendario::Guardado(sel) if sel == idx
+                ui.horizontal(|ui| {
+                    if ui.button("◀ Anterior").clicked() && self.horario_seleccionado > 0 {
+                        self.horario_seleccionado -= 1;
+                        self.vista_calendario =
+                            VistaCalendario::Propuesto(self.horario_seleccionado);
+                    }
+                    ui.label(format!(
+                        "{} / {}",
+                        self.horario_seleccionado + 1,
+                        self.horarios_propuestos.len()
+                    ));
+                    if ui.button("Siguiente ▶").clicked()
+                        && self.horario_seleccionado + 1 < self.horarios_propuestos.len()
+                    {
+                        self.horario_seleccionado += 1;
+                        self.vista_calendario =
+                            VistaCalendario::Propuesto(self.horario_seleccionado);
+                    }
+                });
+
+                if let Some(propuesto) = self.horarios_propuestos.get(self.horario_seleccionado) {
+                    ui.small(format!("Puntaje: {:.1}", propuesto.puntaje));
+                    ui.small(format!(
+                        "Huecos totales: {} min",
+                        propuesto.minutos_hueco_totales
+                    ));
+                    let libres: Vec<&str> =
+                        propuesto.dias_libres.iter().map(|d| d.nombre()).collect();
+                    ui.small(format!(
+                        "Días libres: {}",
+                        if libres.is_empty() {
+                            "Ninguno".to_string()
+                        } else {
+                            libres.join(", ")
+                        }
+                    ));
+
+                    ui.add_space(6.0);
+                    ui.group(|ui| {
+                        ui.small(RichText::new("Guardar opción actual").strong());
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.nombre_nuevo_guardado)
+                                .hint_text("Nombre del horario (opcional)")
+                                .desired_width(f32::INFINITY),
                         );
-                        ui.group(|ui| {
-                            ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.nota_nuevo_guardado)
+                                .hint_text("Nota opcional (ej. mejor profesor, viernes libre...)")
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY),
+                        );
+                        if ui.button("💾 Guardar horario").clicked() {
+                            self.guardar_horario_actual();
+                        }
+                    });
+                }
+
+                ui.add_space(6.0);
+                let total = self.horarios_propuestos.len();
+                for idx in 0..total {
+                    let p = &self.horarios_propuestos[idx];
+                    let seleccionado = matches!(
+                        self.vista_calendario,
+                        VistaCalendario::Propuesto(sel) if sel == idx
+                    );
+                    let resumen = format!(
+                        "Opción {} — {:.1} pts ({} min hueco)",
+                        idx + 1,
+                        p.puntaje,
+                        p.minutos_hueco_totales
+                    );
+                    if ui.selectable_label(seleccionado, resumen).clicked() {
+                        self.horario_seleccionado = idx;
+                        self.vista_calendario = VistaCalendario::Propuesto(idx);
+                    }
+                }
+            });
+    }
+
+    fn render_panel_horarios_guardados(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new(format!(
+                "Horarios Guardados ({})",
+                self.horarios_guardados.len()
+            ))
+            .font(FontId::new(
+                16.0,
+                FontFamily::Name(INTER_BOLD_FAMILY.into()),
+            )),
+        );
+        ui.separator();
+
+        if self.horarios_guardados.is_empty() {
+            ui.label(
+                "Aún no has guardado ningún horario. Ve a la pestaña 'Planificador', genera opciones y guarda tus favoritos con una nota.",
+            );
+            return;
+        }
+
+        let mut eliminar_guardado_idx: Option<usize> = None;
+        let mut guardar_nota_idx: Option<usize> = None;
+        let mut nota_editada = false;
+
+        egui::ScrollArea::vertical()
+            .id_salt("scroll_horarios_guardados")
+            .show(ui, |ui| {
+                let total = self.horarios_guardados.len();
+                for idx in 0..total {
+                    let activo = matches!(
+                        self.vista_calendario,
+                        VistaCalendario::Guardado(sel) if sel == idx
+                    );
+
+                    let marco = if activo {
+                        Color32::from_rgb(80, 175, 255)
+                    } else {
+                        ui.visuals().widgets.noninteractive.bg_stroke.color
+                    };
+
+                    egui::Frame::group(ui.style())
+                        .stroke(Stroke::new(if activo { 1.5_f32 } else { 1.0_f32 }, marco))
+                        .show(ui, |ui| {
+                            let materias = &self.materias;
+                            let g = &mut self.horarios_guardados[idx];
+
+                            ui.horizontal_wrapped(|ui| {
                                 ui.strong(&g.nombre);
                                 ui.small(format!("({})", g.fecha_creacion));
+                                if activo {
+                                    ui.colored_label(
+                                        Color32::from_rgb(80, 175, 255),
+                                        RichText::new("● En calendario").small().strong(),
+                                    );
+                                }
                             });
-                            ui.small(format!("{} materia(s)", g.selecciones.len()));
-                            ui.horizontal(|ui| {
-                                if ui.selectable_label(activo, "Ver en calendario").clicked() {
+
+                            ui.add_space(2.0);
+                            ui.small(
+                                RichText::new(format!(
+                                    "Materias / NRCs ({}):",
+                                    g.selecciones.len()
+                                ))
+                                .strong(),
+                            );
+
+                            for (codigo, nrc) in &g.selecciones {
+                                let detalle = if let Some(mat) =
+                                    materias.iter().find(|m| &m.codigo == codigo)
+                                {
+                                    if let Some(com) = mat.comisiones.iter().find(|c| &c.nrc == nrc)
+                                    {
+                                        if let Some(ref prof) = com.profesor {
+                                            format!(
+                                                "• {} — {} | NRC {} ({})",
+                                                codigo, mat.nombre, nrc, prof
+                                            )
+                                        } else {
+                                            format!("• {} — {} | NRC {}", codigo, mat.nombre, nrc)
+                                        }
+                                    } else {
+                                        format!(
+                                            "• {} — {} | NRC {} (NRC no presente en catálogo)",
+                                            codigo, mat.nombre, nrc
+                                        )
+                                    }
+                                } else {
+                                    format!(
+                                        "• {} | NRC {} (materia no cargada en catálogo)",
+                                        codigo, nrc
+                                    )
+                                };
+                                ui.small(detalle);
+                            }
+
+                            ui.add_space(4.0);
+                            ui.small(RichText::new("Nota:").strong());
+                            let resp = ui.add(
+                                egui::TextEdit::multiline(&mut g.nota)
+                                    .id_salt(("nota_guardado", idx))
+                                    .hint_text("Agrega o edita una nota para este horario...")
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if resp.changed() {
+                                nota_editada = true;
+                            }
+
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .selectable_label(activo, "📅 Ver en calendario")
+                                    .clicked()
+                                {
                                     self.vista_calendario = VistaCalendario::Guardado(idx);
+                                }
+                                if ui.button("💾 Guardar nota").clicked() {
+                                    guardar_nota_idx = Some(idx);
                                 }
                                 if ui.button("🗑 Eliminar").clicked() {
                                     eliminar_guardado_idx = Some(idx);
                                 }
                             });
                         });
-                    }
-                    if let Some(idx) = eliminar_guardado_idx {
-                        self.eliminar_horario_guardado(idx);
-                    }
+                    ui.add_space(6.0);
                 }
             });
+
+        if let Some(idx) = eliminar_guardado_idx {
+            self.eliminar_horario_guardado(idx);
+        } else if let Some(idx) = guardar_nota_idx {
+            let nota_limpia = self.horarios_guardados[idx].nota.trim().to_string();
+            self.actualizar_nota_horario_guardado(idx, nota_limpia);
+        } else if nota_editada {
+            self.persistir_estado_interno();
+        }
     }
 
     /// Dibuja la cuadrícula semanal fija de 07:00 a 19:00 (Lunes a Sábado).
@@ -919,11 +1064,28 @@ impl HorariosApp {
                 Color32::from_rgb(80, 175, 255),
                 RichText::new(titulo).strong(),
             );
+            if let VistaCalendario::Guardado(idx) = self.vista_calendario {
+                if let Some(g) = self.horarios_guardados.get(idx) {
+                    let nota = g.nota.trim();
+                    if !nota.is_empty() {
+                        ui.small(
+                            RichText::new(format!("Nota: {nota}"))
+                                .italics()
+                                .color(Color32::from_rgb(225, 215, 160)),
+                        );
+                    }
+                }
+            }
         } else {
-            ui.colored_label(
-                Color32::GRAY,
-                "Calendario listo. Carga tus PDFs y presiona 'Generar Opciones' para visualizar un horario aquí.",
-            );
+            let mensaje_vacio = match self.pestana_principal {
+                PestanaPrincipal::Planificador => {
+                    "Calendario listo. Carga tus PDFs y presiona 'Generar Opciones' para visualizar un horario aquí."
+                }
+                PestanaPrincipal::HorariosGuardados => {
+                    "Selecciona 'Ver en calendario' en cualquiera de tus horarios guardados para visualizarlo aquí (07:00 - 19:00)."
+                }
+            };
+            ui.colored_label(Color32::GRAY, mensaje_vacio);
         }
         ui.add_space(6.0);
 
@@ -1197,7 +1359,7 @@ fn render_tooltip_bloque(
 
 impl eframe::App for HorariosApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Barra superior de herramientas
+        // Barra superior de herramientas y navegación por pestañas
         egui::TopBottomPanel::top("panel_superior").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
@@ -1235,6 +1397,32 @@ impl eframe::App for HorariosApp {
                 }
             });
 
+            ui.separator();
+
+            // Navegación por pestañas principales: Planificador vs Horarios Guardados
+            ui.horizontal(|ui| {
+                ui.selectable_value(
+                    &mut self.pestana_principal,
+                    PestanaPrincipal::Planificador,
+                    RichText::new("📅 Planificador").font(FontId::new(
+                        13.5,
+                        FontFamily::Name(INTER_BOLD_FAMILY.into()),
+                    )),
+                );
+                ui.selectable_value(
+                    &mut self.pestana_principal,
+                    PestanaPrincipal::HorariosGuardados,
+                    RichText::new(format!(
+                        "💾 Horarios Guardados ({})",
+                        self.horarios_guardados.len()
+                    ))
+                    .font(FontId::new(
+                        13.5,
+                        FontFamily::Name(INTER_BOLD_FAMILY.into()),
+                    )),
+                );
+            });
+
             ui.horizontal_wrapped(|ui| {
                 ui.small(&self.mensaje_estado);
                 if let Some(ref err) = self.error_mensaje {
@@ -1243,39 +1431,51 @@ impl eframe::App for HorariosApp {
             });
         });
 
-        // Panel lateral izquierdo: Materias, Filtros y Opciones/Guardados
-        egui::SidePanel::left("panel_izquierdo")
-            .resizable(true)
-            .default_width(350.0)
-            .min_width(300.0)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(
-                        &mut self.pestana_lateral,
-                        PestanaLateral::Materias,
-                        format!("Materias ({})", self.materias.len()),
-                    );
-                    ui.selectable_value(
-                        &mut self.pestana_lateral,
-                        PestanaLateral::Filtros,
-                        "Filtros",
-                    );
-                    ui.selectable_value(
-                        &mut self.pestana_lateral,
-                        PestanaLateral::OpcionesYGuardados,
-                        format!("Opciones ({})", self.horarios_propuestos.len()),
-                    );
-                });
-                ui.separator();
+        match self.pestana_principal {
+            PestanaPrincipal::Planificador => {
+                // Panel lateral izquierdo: Materias, Filtros y Opciones
+                egui::SidePanel::left("panel_izquierdo")
+                    .resizable(true)
+                    .default_width(350.0)
+                    .min_width(300.0)
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(
+                                &mut self.pestana_lateral,
+                                PestanaLateral::Materias,
+                                format!("Materias ({})", self.materias.len()),
+                            );
+                            ui.selectable_value(
+                                &mut self.pestana_lateral,
+                                PestanaLateral::Filtros,
+                                "Filtros",
+                            );
+                            ui.selectable_value(
+                                &mut self.pestana_lateral,
+                                PestanaLateral::Opciones,
+                                format!("Opciones ({})", self.horarios_propuestos.len()),
+                            );
+                        });
+                        ui.separator();
 
-                match self.pestana_lateral {
-                    PestanaLateral::Materias => self.render_panel_materias(ui),
-                    PestanaLateral::Filtros => self.render_panel_filtros(ui),
-                    PestanaLateral::OpcionesYGuardados => {
-                        self.render_panel_opciones_y_guardados(ui)
-                    }
-                }
-            });
+                        match self.pestana_lateral {
+                            PestanaLateral::Materias => self.render_panel_materias(ui),
+                            PestanaLateral::Filtros => self.render_panel_filtros(ui),
+                            PestanaLateral::Opciones => self.render_panel_opciones(ui),
+                        }
+                    });
+            }
+            PestanaPrincipal::HorariosGuardados => {
+                // Panel lateral dedicado a los Horarios Guardados y edición de notas
+                egui::SidePanel::left("panel_horarios_guardados")
+                    .resizable(true)
+                    .default_width(430.0)
+                    .min_width(320.0)
+                    .show(ctx, |ui| {
+                        self.render_panel_horarios_guardados(ui);
+                    });
+            }
+        }
 
         // Panel central: Cuadrícula Semanal fija 07:00 - 19:00 (Lunes a Sábado)
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -1305,6 +1505,7 @@ mod tests {
         let mut app = HorariosApp::desde_ruta(tmp_file.clone());
         assert!(app.materias.is_empty());
         assert_eq!(app.vista_calendario, VistaCalendario::Ninguno);
+        assert_eq!(app.pestana_principal, PestanaPrincipal::Planificador);
 
         let analitica = Path::new("samples/Analitica.pdf");
         let software = Path::new("samples/Software.pdf");
@@ -1325,10 +1526,31 @@ mod tests {
                 .expect("Debe existir horario activo en calendario");
             assert_eq!(asig.len(), 2);
 
-            // Guardar horario y eliminarlo
+            // Guardar horario con nota, editar nota y verificar persistencia al recargar
             app.nombre_nuevo_guardado = "Mi Opcion 1".to_string();
+            app.nota_nuevo_guardado = "Nota inicial del horario".to_string();
             app.guardar_horario_actual();
             assert_eq!(app.horarios_guardados.len(), 1);
+            assert_eq!(app.horarios_guardados[0].nota, "Nota inicial del horario");
+            assert!(app.nota_nuevo_guardado.is_empty());
+
+            app.actualizar_nota_horario_guardado(0, "Nota actualizada con profesor preferido");
+            let app_recargada = HorariosApp::desde_ruta(tmp_file.clone());
+            assert_eq!(app_recargada.horarios_guardados.len(), 1);
+            assert_eq!(
+                app_recargada.horarios_guardados[0].nota,
+                "Nota actualizada con profesor preferido"
+            );
+
+            // Cargar horario guardado en el calendario semanal
+            app.vista_calendario = VistaCalendario::Guardado(0);
+            let (titulo_guardado, asig_guardado) = app
+                .asignaciones_para_calendario()
+                .expect("Debe poder visualizarse el horario guardado");
+            assert!(titulo_guardado.contains("Mi Opcion 1"));
+            assert_eq!(asig_guardado.len(), 2);
+
+            // Eliminar horario guardado
             app.eliminar_horario_guardado(0);
             assert!(app.horarios_guardados.is_empty());
 

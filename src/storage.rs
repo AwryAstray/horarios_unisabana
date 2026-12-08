@@ -11,6 +11,9 @@ pub struct HorarioGuardado {
     pub fecha_creacion: String,
     /// Códigos de materias y sus NRCs seleccionados
     pub selecciones: Vec<(String, String)>,
+    /// Nota o comentario opcional del usuario sobre este horario
+    #[serde(default)]
+    pub nota: String,
 }
 
 /// Contenedor raíz de datos persistentes de la aplicación.
@@ -116,5 +119,50 @@ mod tests {
         assert!(!test_file.exists());
         let vacio = cargar_datos(&test_file).expect("Debe retornar default tras borrar");
         assert!(vacio.materias.is_empty());
+    }
+
+    #[test]
+    fn test_horario_guardado_nota_y_compatibilidad_json_anterior() {
+        let tmp_dir = env::temp_dir();
+        let test_file = tmp_dir.join("test_unisabana_nota_compat.json");
+        let _ = std::fs::remove_file(&test_file);
+
+        // Simula un JSON anterior sin el campo `nota`
+        let json_legacy = r#"{
+  "materias": [],
+  "preferencias": {
+    "rango_inicio": "07:00:00",
+    "rango_fin": "19:00:00",
+    "dias_libres_deseados": ["Sabado"],
+    "max_minutos_huecos_deseados": 120,
+    "preferir_sin_huecos": true,
+    "calificaciones_profesores": {}
+  },
+  "horarios_guardados": [
+    {
+      "nombre": "Horario Legacy",
+      "fecha_creacion": "2026-12-04 10:00",
+      "selecciones": [["PROG1", "1001"]]
+    }
+  ]
+}"#;
+        std::fs::write(&test_file, json_legacy).expect("Debe escribir JSON legacy");
+
+        let mut cargado = cargar_datos(&test_file).expect("Debe cargar JSON legacy sin error");
+        assert_eq!(cargado.horarios_guardados.len(), 1);
+        assert_eq!(cargado.horarios_guardados[0].nombre, "Horario Legacy");
+        assert_eq!(cargado.horarios_guardados[0].nota, "");
+
+        // Edita la nota y persiste nuevamente
+        cargado.horarios_guardados[0].nota = "Sin clases los viernes".to_string();
+        guardar_datos(&test_file, &cargado).expect("Debe guardar nota actualizada");
+
+        let recargado = cargar_datos(&test_file).expect("Debe recargar con la nota");
+        assert_eq!(
+            recargado.horarios_guardados[0].nota,
+            "Sin clases los viernes"
+        );
+
+        let _ = eliminar_datos(&test_file);
     }
 }

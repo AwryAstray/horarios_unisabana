@@ -14,8 +14,8 @@ Este documento es el registro vivo del proyecto. Debe mantenerse actualizado cad
 | **models.rs** | `src/models.rs` | ✅ Estable | Modelos de dominio (`DiaSemana`, `BloqueHorario`, `Comision`, `Materia`, `FiltroVirtual`, `PreferenciasHorario`) con soporte SIGA, modalidad `VIRTUAL`, exclusiones estrictas y prioridades. |
 | **parser.rs** | `src/parser.rs` | ✅ Estable | Parser para SIGA Académico (PeopleSoft): reconstrucción multilínea de aulas, docentes y rangos de fechas, conservación de múltiples bloques por `Comision`, `parsear_hora_siga`, `acumular_materias` sin duplicar NRCs y pruebas unitarias con muestras reales. |
 | **scheduler.rs** | `src/scheduler.rs` | ✅ Estable | Motor de generación por backtracking (MRV) con exclusiones estrictas, límite máximo de clases por día, filtro `VIRTUAL`, prioridad por materia/NRC/profesor, jornada de mañana, días libres y reducción de huecos. |
-| **storage.rs** | `src/storage.rs` | ✅ Estable | Persistencia local en archivo JSON (`serde_json`) con carga, guardado y eliminación (`eliminar_datos`) para modo 100% offline. |
-| **ui.rs** | `src/ui.rs` | ✅ Estable | Interfaz gráfica `egui` con fuente Inter nativa, importación múltiple de PDFs sin volcar en calendario, cuadrícula semanal fija 07:00–19:00 (`Lunes`–`Sábado`), filtros/exclusiones/prioridades y borrado individual/total. |
+| **storage.rs** | `src/storage.rs` | ✅ Estable | Persistencia local en archivo JSON (`serde_json`) con carga, guardado, eliminación (`eliminar_datos`) y soporte compatible hacia atrás para notas en `HorarioGuardado` (`#[serde(default)]`). |
+| **ui.rs** | `src/ui.rs` | ✅ Estable | Interfaz gráfica `egui` con fuente Inter nativa, navegación por pestañas (`Planificador` y `Horarios Guardados`), edición y persistencia de notas en horarios guardados, importación múltiple de PDFs sin volcar en calendario, cuadrícula semanal fija 07:00–19:00 (`Lunes`–`Sábado`), filtros/exclusiones/prioridades y borrado individual/total. |
 
 ---
 
@@ -81,7 +81,7 @@ Para preservar la coherencia en todo el código fuente, referenciar siempre esto
 
 ### `src/storage.rs`
 - **`HorarioGuardado`** (Struct):
-  - Campos: `pub nombre: String`, `pub fecha_creacion: String`, `pub selecciones: Vec<(String, String)>`.
+  - Campos: `pub nombre: String`, `pub fecha_creacion: String`, `pub selecciones: Vec<(String, String)>`, `pub nota: String` (`#[serde(default)]`).
 - **`AppStateData`** (Struct):
   - Campos: `pub materias: Vec<Materia>`, `pub preferencias: PreferenciasHorario`, `pub horarios_guardados: Vec<HorarioGuardado>`.
 - **`StorageError`** (Enum):
@@ -92,14 +92,29 @@ Para preservar la coherencia en todo el código fuente, referenciar siempre esto
 - **`eliminar_datos<P: AsRef<Path>>(ruta: P) -> Result<(), StorageError>`**
 
 ### `src/ui.rs`
+- **`PestanaPrincipal`** (Enum interno): `Planificador`, `HorariosGuardados`.
+- **`PestanaLateral`** (Enum interno): `Materias`, `Filtros`, `Opciones`.
 - **`HorariosApp`** (Struct):
   - Campos públicos: `pub materias: Vec<Materia>`, `pub preferencias: PreferenciasHorario`, `pub horarios_propuestos: Vec<HorarioPropuesto>`, `pub horario_seleccionado: usize`, `pub horarios_guardados: Vec<HorarioGuardado>`, `pub mensaje_estado: String`, `pub error_mensaje: Option<String>`.
-  - Métodos: `desde_ruta(ruta_datos: PathBuf) -> Self`, `new(cc: &eframe::CreationContext<'_>) -> Self`, `abrir_archivo_pdf(&mut self)`, `importar_pdfs_desde_rutas(&mut self, rutas: &[PathBuf])`, `recalcular_horarios(&mut self)`, `persistir_estado(&mut self)`, `guardar_horario_actual(&mut self)`, `eliminar_materia(&mut self, index: usize)`, `eliminar_horario_guardado(&mut self, index: usize)`, `reiniciar_todo(&mut self)`.
+  - Métodos: `desde_ruta(ruta_datos: PathBuf) -> Self`, `new(cc: &eframe::CreationContext<'_>) -> Self`, `abrir_archivo_pdf(&mut self)`, `importar_pdfs_desde_rutas(&mut self, rutas: &[PathBuf])`, `recalcular_horarios(&mut self)`, `persistir_estado(&mut self)`, `guardar_horario_actual(&mut self)`, `actualizar_nota_horario_guardado(&mut self, index: usize, nueva_nota: impl Into<String>)`, `eliminar_materia(&mut self, index: usize)`, `eliminar_horario_guardado(&mut self, index: usize)`, `reiniciar_todo(&mut self)`.
   - Implementación: `eframe::App` (`update`).
 
 ---
 
 ## 3. Historial de Cambios
+
+### [2026-12-08] - Fase 6: Pestaña independiente de Horarios Guardados y notas persistentes
+- **Motivo:** Separar la gestión de horarios guardados de la vista principal de carga, filtros y generación, y permitir agregar y editar notas por horario guardado con persistencia local en JSON.
+- **Cambios realizados:**
+  1. **Modelo y Persistencia (`src/storage.rs`):**
+     - Agregado `#[serde(default)] pub nota: String` a `HorarioGuardado` manteniendo compatibilidad hacia atrás con archivos `horarios_unisabana_data.json` previos sin ese campo.
+     - Añadida prueba unitaria `test_horario_guardado_nota_y_compatibilidad_json_anterior` verificando carga legacy, edición y persistencia mediante `guardar_datos` / `cargar_datos`.
+  2. **Interfaz Gráfica (`src/ui.rs`):**
+     - Incorporado enum `PestanaPrincipal` (`Planificador` y `HorariosGuardados`) en la barra superior de `HorariosApp` para navegar entre el planificador principal (`Materias`, `Filtros`, `Opciones`) y la pestaña dedicada a **Horarios Guardados**.
+     - Añadido campo de nota opcional (`nota_nuevo_guardado`) al guardar un horario desde `Opciones`.
+     - Implementado panel dedicado `render_panel_horarios_guardados` que muestra nombre, fecha de creación, listado de materias/NRCs, editor multilínea de nota con guardado automático y botón explícito `💾 Guardar nota` (`actualizar_nota_horario_guardado`), botón `📅 Ver en calendario` para cargar el horario en la cuadrícula semanal (`07:00 - 19:00`) y botón `🗑 Eliminar`.
+     - Visualización de la nota del horario guardado bajo el encabezado de la cuadrícula cuando está activo en calendario.
+     - Se mantuvo `Inter` cargada desde `src/fonts.rs` y funcionamiento 100% local/offline.
 
 ### [2026-12-04] - Fase 5: Cuadrícula semanal fija 07:00–19:00, filtros estrictos/prioridades y borrado completo
 - **Motivo:** Separar la importación de PDFs de la visualización en el calendario, implementar una tabla horaria semanal fija de 07:00 a 19:00, añadir exclusiones estrictas/prioridades/filtros avanzados y habilitar eliminación individual y reinicio completo de datos.
